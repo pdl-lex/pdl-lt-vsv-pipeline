@@ -72,9 +72,9 @@ def _(mo):
 def _():
     # input selection, same naming as the output files of pipeline_pre_ppmi.py
     # all three values are passed on to pipeline_post.py via emb_meta_<run_name>.json
-    project = "bundestag"
+    project = "zeitenwende"
     kwic_variant = "punkt"
-    slice_grid = "halfyear"
+    slice_grid = "quarter"
 
     from pathlib import Path
 

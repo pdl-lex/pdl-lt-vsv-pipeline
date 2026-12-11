@@ -119,9 +119,9 @@ def _(mo):
 @app.cell
 def _():
     # same project, KWIC variant and slice grid as in pipeline_emb_ppmi.py
-    project = "bundestag"
+    project = "zeitenwende"
     kwic_variant = "punkt"
-    slice_grid = "halfyear"
+    slice_grid = "quarter"
 
     from pathlib import Path
 

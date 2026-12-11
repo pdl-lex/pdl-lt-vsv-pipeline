@@ -76,7 +76,7 @@ def _(Path):
 
 
 @app.cell
-def _(Path, pl):
+def _(Path, pl, run_id):
     # Read pre-generated list (written by the extraction in an earlier step)
 
     out_dir = Path("output")
@@ -97,6 +97,12 @@ def _(Path, pl):
         "1379125278": "102605236x",  # Süddeutsche Zeitung, from 2025
         "die_zeit": "1003299733",  # Die Zeit
     }
+    # one row per edition (id) as delivered, for the documentation of the dropped editions below
+    _editions = kwic_hits.group_by("id").agg(
+        pl.col("facet_1").first().alias("publication_id"),
+        pl.col("slice").first(),
+        pl.len().alias("n_hits"),
+    )
     kwic_hits = kwic_hits.with_columns(pl.col("facet_1").replace(MERGED_IDS))
 
     # Editions that are in the corpus more than once (FAZ and Stuttgarter Zeitung digitized under
@@ -142,7 +148,47 @@ def _(Path, pl):
             _dropped.append(_id)
     kwic_hits = kwic_hits.filter(~pl.col("id").is_in(_dropped))
 
-    print(f"{len(_dropped):,} doppelte Ausgaben entfernt, {len(_kept):,} behalten")
+    # documentation: one row per dropped edition, with the kept edition it duplicates (the one with
+    # the largest overlap) and the share of common hits (of the different hits of the smaller one).
+    # id alone identifies an edition; the dropped hits are all rows of the source CSV with this id
+    _dropped_editions = (
+        _pairs.filter(
+            pl.col("id").is_in(_dropped), pl.col("id_other").is_in(list(_kept))
+        )
+        .with_columns(
+            (pl.col("n_shared") / pl.min_horizontal("n", "n_other"))
+            .round(3)
+            .alias("share")
+        )
+        .sort("id", "share", "id_other", descending=[False, True, False])
+        .unique("id", keep="first", maintain_order=True)
+        .join(_editions, on="id")
+        .join(
+            _editions.select(
+                id_other="id", kept_publication_id="publication_id", kept_n_hits="n_hits"
+            ),
+            on="id_other",
+        )
+        .select(
+            "id",
+            "publication_id",
+            "slice",
+            "n_hits",
+            pl.col("id_other").alias("kept_id"),
+            "kept_publication_id",
+            "kept_n_hits",
+            "share",
+        )
+        .sort("id")
+    )
+    assert _dropped_editions.height == len(_dropped)
+    _dropped_path = out_dir / f"dropped_editions_{run_id}.csv"
+    _dropped_editions.write_csv(_dropped_path)
+
+    print(
+        f"{len(_dropped):,} doppelte Ausgaben entfernt, {len(_kept):,} behalten, "
+        f"dokumentiert in {_dropped_path}"
+    )
     print(
         f"{kwic_hits.height:,} Treffer, {kwic_hits['facet_1'].n_unique()} Publikationen"
     )
@@ -1279,6 +1325,7 @@ def _(mo):
 
     * kwic_hits_[projekt]_[kwic_variant].csv: Treffer pro Zielwort, mit Kontext vor, Kontext nach, Zielwort, Datum und Facettenwerten (facet_1, …) des Dokuments. Ohne Facettenspalten bricht das Slicing ab: Extraktion neu starten.
     * kwic_hits_[projekt]_[kwic_variant]_shuffled.csv: Dieselbe Datei, aber die Wörter innerhalb von Kontext vor und Kontext nach jeweils getrennt zufällig vertauscht (fester Seed). Zwischen den Treffern wird nichts vertauscht.
+    * dropped_editions_[projekt]_[kwic_variant].csv: Beim Einlesen entfernte doppelte Ausgaben, eine Zeile je Ausgabe (id), mit der behaltenen Ausgabe (kept_id) und dem Anteil gleicher Treffer (share).
     * kwic_hits_lemmatized_stanza_[projekt]_[kwic_variant].parquet: Lemmatisierte Version der KWIC-Treffer. Standardmäßg wird Stanza für die Lemmatisierung verwendet. Code für spaCy ist enthalten, aber deaktiviert.
     * feminine_base_map_[projekt]_[kwic_variant].csv: Zuordnung der movierten Feminina zur Grundform, zur Prüfung.
     * kwic_hits_sliced_[projekt]_[kwic_variant]_[slice_grid].parquet: Die lemmatisierten Treffer mit Zeitscheibe.

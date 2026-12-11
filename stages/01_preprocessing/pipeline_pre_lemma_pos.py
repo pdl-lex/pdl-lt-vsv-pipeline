@@ -550,12 +550,103 @@ def lemmatize_batch(
 
 
 @app.function
+def run_lemmatize_workers(
+    jobs, worker_script, config, work_dir, n_workers=1, on_progress=None
+):
+    """
+    Lemmatize batches in `n_workers` parallel processes (lemmatize_worker.py).
+
+    jobs: list of (function returning the batch as DataFrame, path of the part file to write).
+    Every worker gets the next open batch as soon as it is done with its last one. If a worker
+    fails, or the run is interrupted, all workers are stopped; parts already written stay.
+    config: see lemmatize_worker.py; config and logs (worker_<n>.log) are written to work_dir.
+    """
+    import json
+    import os
+    import queue
+    import subprocess
+    import sys
+    import threading
+
+    n_workers = min(n_workers, len(jobs))
+    if n_workers == 0:
+        return
+    for leftover in [*work_dir.glob("input_*.parquet"), *work_dir.glob("*.tmp")]:
+        leftover.unlink()  # from an aborted run
+    env = dict(os.environ)
+    if n_workers > 1:
+        # one CPU thread per process, otherwise the processes slow each other down
+        config = {**config, "threads": 1}
+        env |= {"OMP_NUM_THREADS": "1", "MKL_NUM_THREADS": "1", "POLARS_MAX_THREADS": "1"}
+    config_path = work_dir / "worker_config.json"
+    config_path.write_text(json.dumps(config, ensure_ascii=False), encoding="utf-8")
+
+    messages = queue.Queue()  # (worker number, line); line None = process has ended
+
+    def listen(number, process):
+        for line in process.stdout:
+            messages.put((number, line.strip()))
+        messages.put((number, None))
+
+    workers, logs = [], []
+    open_jobs = iter(enumerate(jobs))
+    n_done = 0
+    try:
+        for number in range(n_workers):
+            log = open(work_dir / f"worker_{number}.log", "w", encoding="utf-8")
+            logs.append(log)
+            process = subprocess.Popen(
+                [sys.executable, str(worker_script), str(config_path)],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=log,
+                text=True,
+                encoding="utf-8",
+                env=env,
+            )
+            workers.append(process)
+            threading.Thread(target=listen, args=(number, process), daemon=True).start()
+
+        while n_done < len(jobs):
+            number, line = messages.get()
+            if line is None:
+                logs[number].flush()
+                log_text = (work_dir / f"worker_{number}.log").read_text(encoding="utf-8")
+                raise RuntimeError(
+                    f"Lemmatisierungs-Prozess {number} ist abgebrochen. Fertige Stapel bleiben "
+                    f"erhalten, der nächste Start setzt dort fort.\n{log_text[-3000:]}"
+                )
+            if line.startswith("progress "):
+                if on_progress:
+                    on_progress(int(line.split()[1]))
+                continue
+            if line == "done":
+                n_done += 1
+            # "ready" or "done": hand over the next open batch
+            job = next(open_jobs, None)
+            if job is not None:
+                job_number, (get_batch, part) = job
+                source = work_dir / f"input_{job_number:06d}.parquet"
+                get_batch().write_parquet(source)
+                workers[number].stdin.write(f"{source}\t{part}\n")
+                workers[number].stdin.flush()
+    finally:
+        for process in workers:
+            process.terminate()
+        for process in workers:
+            process.wait()
+        for log in logs:
+            log.close()
+
+
+@app.function
 def lemmatize_kwic_hits(
     kwic_hits,
-    nlp,
     target_lemma_map,
     out_path,
-    context_mapper=None,
+    worker_script,
+    worker_config,
+    n_workers=1,
     settings=None,
     batch_size=20_000,
     on_progress=None,
@@ -567,10 +658,14 @@ def lemmatize_kwic_hits(
     so only one batch of lemma lists is held in memory. If a run is aborted, the next run
     skips the parts already written. The parts belong to exactly one input: a fingerprint
     of kwic_hits, the batch size, the target lemma map and `settings` (a JSON-serializable
-    dict describing context_mapper) is stored with them, and if it differs, the parts are
+    dict describing the context mapping) is stored with them, and if it differs, the parts are
     deleted and recomputed. When all parts are done, they are combined into out_path
     (streaming) and deleted. Returns the number of batches that were computed in this run.
+
+    The batches are computed in `n_workers` parallel processes (see run_lemmatize_workers).
+    The number of processes has no influence on the result and may differ between the runs.
     """
+    import functools
     import hashlib
     import json
     import shutil
@@ -606,26 +701,23 @@ def lemmatize_kwic_hits(
     parts_dir.mkdir(parents=True, exist_ok=True)
     meta_path.write_text(json.dumps(fingerprint), encoding="utf-8")
 
-    parts, n_computed = [], 0
+    parts, jobs = [], []
     for number, start in enumerate(range(0, kwic_hits.height, batch_size)):
         part = parts_dir / f"part_{number:06d}.parquet"
         parts.append(part)
-        batch = kwic_hits.slice(start, batch_size)
         if part.exists():  # done in an earlier, aborted run
             if on_progress:
-                on_progress(batch.height)
+                on_progress(min(batch_size, kwic_hits.height - start))
             continue
-        lemmatized = lemmatize_batch(
-            batch,
-            nlp,
-            target_lemma_map,
-            context_mapper=context_mapper,
-            on_progress=on_progress,
-        )
-        tmp = part.with_name(part.stem + ".tmp.parquet")
-        lemmatized.write_parquet(tmp)
-        tmp.replace(part)
-        n_computed += 1
+        jobs.append((functools.partial(kwic_hits.slice, start, batch_size), part))
+    run_lemmatize_workers(
+        jobs,
+        worker_script,
+        {**worker_config, "target_lemma_map": target_lemma_map},
+        parts_dir,
+        n_workers=n_workers,
+        on_progress=on_progress,
+    )
 
     # combine the parts in their order, without loading them all at once
     tmp = out_path.with_name(out_path.stem + ".tmp.parquet")
@@ -641,13 +733,15 @@ def lemmatize_kwic_hits(
         ).write_parquet(tmp)
     tmp.replace(out_path)
     shutil.rmtree(parts_dir)
-    return n_computed
+    return len(jobs)
 
 
 @app.cell(hide_code=True)
 def _(mo):
     mo.md(r"""
     Die Lemmatisierung des Kontexts läuft in Stapeln zu 20.000 Treffern, jeder Stapel wird sofort als Teildatei gespeichert (`output/kwic_hits_lemmatized_stanza_<projekt>_<variante>_parts/`). Wird der Lauf abgebrochen, setzt der nächste Lauf beim ersten fehlenden Stapel fort. Das gilt nur, solange die KWIC-Treffer, die Zielwortliste und die Mapping-Einstellungen dieselben sind, sonst wird neu begonnen. Am Ende werden die Teile zu einer Datei zusammengeführt und gelöscht.
+
+    **Parallele Prozesse.** Stanza lastet pro Prozess nur einen CPU-Kern aus, und eine GPU kaum. Deshalb rechnen mehrere Prozesse (`lemmatize_worker.py`) gleichzeitig an verschiedenen Stapeln. Auf das Ergebnis hat ihre Zahl keinen Einfluss, sie darf auch zwischen zwei Läufen geändert werden. Faustregel: höchstens so viele wie CPU-Kerne; mit GPU muss außerdem Prozesse × Grafikspeicher je Prozess in den Grafikspeicher passen, mit etwas Reserve. Meldungen der Prozesse stehen während des Laufs in `worker_<n>.log` im Ordner der Teildateien.
 
     **Mapping der Kontextwörter** (vor Stanza, beide Schalter standardmäßig an):
     * *Zielwortliste auf Kontextwörter anwenden*: Kontextwörter, die als Form in der Zielwortliste stehen, bekommen deren Lemma (`Kyjiw` → `Kiew`, `Soldat*innen` → `Soldat`). So ist ein Wort als Kontext dieselbe Dimension, unter welcher Schreibung es auch vorkommt.
@@ -667,22 +761,34 @@ def _(mo):
         value=True,
         label="Gegenderte Formen außerhalb der Liste vereinheitlichen (Bürger*innen → Bürgerinnen)",
     )
-    mo.vstack([map_contexts, gender_rule, run_lemma])
-    return gender_rule, map_contexts, run_lemma
+    n_workers = mo.ui.number(
+        start=1, stop=32, step=1, value=6, label="Parallele Prozesse"
+    )
+    gpu_memory_gb = mo.ui.number(
+        start=0.5,
+        stop=16,
+        step=0.5,
+        value=2,
+        label="Grafikspeicher je Prozess, höchstens (GB, nur mit NVIDIA-GPU)",
+    )
+    mo.vstack([map_contexts, gender_rule, n_workers, gpu_memory_gb, run_lemma])
+    return gender_rule, gpu_memory_gb, map_contexts, n_workers, run_lemma
 
 
 @app.cell
 def _(
+    Path,
     assets_dir,
     gender_rule,
+    gpu_memory_gb,
     kwic_hits,
     map_contexts,
     mo,
+    n_workers,
     out_dir,
     pl,
     run_id,
     run_lemma,
-    stanza,
     target_form_lemmas,
     target_lemma_map,
 ):
@@ -696,18 +802,20 @@ def _(
         ),
     )
 
-    nlp_st2 = stanza.Pipeline(
-        "de",
-        processors="tokenize,mwt,pos,lemma",  # four parts, mwt stands for multi-word-tokenaization, e.g. exapnding "am" to "an dem"
-        tokenize_no_ssplit=True,  # every context remains "one sentence" and does not get split
-        dir=str(assets_dir / "stanza_resources"),
-        download_method=None,  # offline: use only the models in assets/stanza_resources
-        logging_level="WARN",
-    )
+    # arguments for stanza.Pipeline; every worker process loads its own pipeline
+    _pipeline = {
+        "lang": "de",
+        "processors": "tokenize,mwt,pos,lemma",  # four parts, mwt stands for multi-word-tokenization, e.g. expanding "am" to "an dem"
+        "tokenize_no_ssplit": True,  # every context remains "one sentence" and does not get split
+        "dir": str(assets_dir / "stanza_resources"),
+        "download_method": None,  # offline: use only the models in assets/stanza_resources
+        "logging_level": "WARN",
+    }
 
     # mapping of the context words before Stanza (see make_context_mapper); the settings go into
     # the fingerprint of the part files, so a changed setting starts a new run
     import hashlib as _hashlib
+    import time as _time
 
     _settings = {
         "map_contexts": map_contexts.value,
@@ -719,28 +827,39 @@ def _(
     }
     _mapper = None
     if map_contexts.value or gender_rule.value:
-        _mapper = make_context_mapper(
-            target_form_lemmas if map_contexts.value else {},
-            gender_rule=gender_rule.value,
-        )
+        _mapper = {
+            "form_lemmas": target_form_lemmas if map_contexts.value else {},
+            "gender_rule": gender_rule.value,
+        }
 
     # store results as parquet file, in the same folder and under the same name as read below
     # (the cell below has to be run again afterwards, it does not depend on this one)
     _out = out_dir / f"kwic_hits_lemmatized_stanza_{run_id}.parquet"
+    _start = _time.time()
     with mo.status.progress_bar(
         total=kwic_hits.height, title="Lemmatisierung Kontext"
     ) as bar3:
         _n_computed = lemmatize_kwic_hits(
             kwic_hits,
-            nlp_st2,
             target_lemma_map,
             _out,
-            context_mapper=_mapper,
+            # imports this notebook from disk, so unsaved changes are not seen by the workers
+            worker_script=Path(__file__).resolve().with_name("lemmatize_worker.py"),
+            worker_config={
+                "pipeline": _pipeline,
+                "context_mapper": _mapper,
+                "gpu_memory_gb": gpu_memory_gb.value,
+                "threads": None,
+            },
+            n_workers=n_workers.value,
             settings=_settings,
             on_progress=lambda _n: bar3.update(increment=_n),
         )
 
-    print(f"{_n_computed} Stapel in diesem Lauf berechnet, gespeichert: {_out}")
+    print(
+        f"{_n_computed} Stapel in diesem Lauf berechnet "
+        f"({(_time.time() - _start) / 60:.1f} min, {n_workers.value} Prozesse), gespeichert: {_out}"
+    )
     pl.read_parquet(_out, n_rows=100)
 
 

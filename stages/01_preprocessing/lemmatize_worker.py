@@ -27,6 +27,9 @@ def main():
 
     config = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
 
+    # less fragmentation of the GPU memory; must be set before torch is imported
+    os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+
     import polars as pl
     import stanza
     import torch
@@ -52,13 +55,25 @@ def main():
 
     for line in sys.stdin:
         source, target = (Path(p) for p in line.rstrip("\n").split("\t"))
-        lemmatized = lemmatize_batch(
-            pl.read_parquet(source),
-            nlp,
-            config["target_lemma_map"],
-            context_mapper=mapper,
-            on_progress=lambda n: send(f"progress {n}"),
-        )
+        batch = pl.read_parquet(source)
+        # GPU memory full (a chunk with very long texts): retry the batch in smaller chunks;
+        # progress is reported only on the first try, so it is not counted twice
+        for chunk in (500, 100, 20):
+            try:
+                lemmatized = lemmatize_batch(
+                    batch,
+                    nlp,
+                    config["target_lemma_map"],
+                    context_mapper=mapper,
+                    chunk=chunk,
+                    on_progress=(lambda n: send(f"progress {n}")) if chunk == 500 else None,
+                )
+                break
+            except torch.OutOfMemoryError:
+                if chunk == 20:
+                    raise
+                print(f"CUDA out of memory in {source.name}, retry with chunk={chunk // 5}")
+                torch.cuda.empty_cache()
         # complete parts only: written under a temporary name, then renamed
         tmp = target.with_name(f"{target.stem}.{os.getpid()}.tmp")
         lemmatized.write_parquet(tmp)

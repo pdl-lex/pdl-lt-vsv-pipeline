@@ -20,3 +20,10 @@ stages/*/output/
 
 # Speedtest: Korpusauszug zu groß für GitHub (>100 MB), wird per --prepare erzeugt
 scripts/speedtest/data/corpus.csv
+
+# Local working files (Claude, notes, secrets, editor) - never versioned
+CLAUDE.md
+.claude/
+start.txt
+.env
+.vscode/

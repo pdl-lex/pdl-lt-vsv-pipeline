@@ -101,8 +101,11 @@ with app.setup:
             # ligatures from PDF fonts (U+FB00-FB06); "<fi>nanziell" would never match "finanziell"
             "\ufb00": "ff", "\ufb01": "fi", "\ufb02": "fl", "\ufb03": "ffi",
             "\ufb04": "ffl", "\ufb05": "st", "\ufb06": "st",
-            # invisible characters (soft hyphens at line ends are handled before, see SOFT_HYPHEN)
-            "\u00ad": None, "\u200b": None, "\u200c": None, "\u200d": None,
+            # invisible characters (soft hyphens before a space or line break are handled before, see SOFT_HYPHEN_LINE/_SPACE).
+            # Zero-width space (U+200B) marks a word boundary: it becomes a space. Deleting it
+            # glued words together where a PDF used it as the only separator.
+            # ZWNJ/ZWJ (U+200C/D), word joiner (U+2060) and BOM (U+FEFF) join, they go.
+            "\u00ad": None, "\u200b": " ", "\u200c": None, "\u200d": None,
             "\u2060": None, "\ufeff": None,
             # hyphen (U+2010) and non-breaking hyphen (U+2011) -> hyphen-minus; otherwise "3<U+2011>Prozent"
             # is cut into "3" and "<U+2011>Prozent", and "G<U+2011>7" never matches "G-7"
@@ -111,17 +114,27 @@ with app.setup:
             **{chr(c): " " for c in [0x00A0, *range(0x2000, 0x200B), 0x202F, 0x205F, 0x3000]},
             # page break (ExtracEval page separator) and vertical tab -> line break
             "\f": "\n", "\v": "\n",
-            # other C0 control characters carry no text
-            **{chr(c): None for c in [*range(0x00, 0x09), *range(0x0e, 0x20), 0x7f]},
+            # other C0 control characters carry no text. They become a space, not nothing:
+            # between two words a control character is most likely a broken separator
+            # (e.g. a space glyph without Unicode mapping in the PDF font); deleting it glued
+            # the words. Surplus spaces are collapsed later anyway.
+            **{chr(c): " " for c in [*range(0x00, 0x09), *range(0x0e, 0x20), 0x7f]},
         }
     )
-    # soft hyphen = hyphenation point set by the layout: always join the word parts
-    SOFT_HYPHEN = re.compile(r"\u00ad[ \t]*(?:\n[ \t]*)?")
     # hyphen at a line end. Followed by a lower-case letter, it is a hyphenation and goes:
     # "Bundes-\nwehr" -> "Bundeswehr". Otherwise the hyphen belongs to the word and stays, only the
     # line break goes: "CDU-\nPolitiker" -> "CDU-Politiker". Coordinations keep the space:
     # "Ein-\nund Ausfuhr" -> "Ein- und Ausfuhr" (see COORDINATION).
     COORDINATION = r"(?!(?:und|oder|bis|sowie|wie|als|noch|bzw|respektive|beziehungsweise)\b)"
+    # soft hyphen = hyphenation point set by the layout; the soft hyphen itself always goes (CHAR_MAP).
+    # Across a line break the word parts are always joined: "Rüs\u00ad\ntung" -> "Rüstung".
+    # Followed by a space on the same line, they are joined only like a line-end hyphenation:
+    # lower-case letter that does not start a coordination ("Be\u00ad schäftigte" -> "Beschäftigte").
+    # Otherwise the space stays ("Steuer\u00ad und Sozialrecht", "Maynard\u00ad Keynes"); always
+    # removing it glued separate words together.
+    SOFT_HYPHEN_LINE = re.compile(r"\u00ad[ \t]*\n[ \t]*")
+    # (?<=\w): only after a letter or digit, not after ")" etc. ("(SSZ/PESCO)\u00ad einzurichten")
+    SOFT_HYPHEN_SPACE = re.compile(rf"(?<=\w)\u00ad[ \t]+{COORDINATION}(?=[a-zäöüß])")
     # (U+2010 is already mapped to "-" by CHAR_MAP, which runs before these)
     LINE_HYPHEN_SPLIT = re.compile(rf"(\w)-[ \t]*\n[ \t]*{COORDINATION}([a-zäöüß])")
     LINE_HYPHEN_WORD = re.compile(rf"(\w-)[ \t]*\n[ \t]*{COORDINATION}(?=\w)")
@@ -518,7 +531,8 @@ def _():
 
     * **Unicode-Normalisierung (NFC):** PDF-Werkzeuge liefern Umlaute teils zerlegt (`u` + Trema-Zeichen). Das sieht gleich aus, ist aber eine andere Zeichenfolge als `ü`.
     * **Ligaturen** (`ﬁ`, `ﬂ`, `ﬀ` …) werden in Einzelbuchstaben aufgelöst.
-    * **Weiche Trennstriche** (Soft Hyphens) und unsichtbare Zeichen werden entfernt, Sonderleerzeichen werden zu normalen Leerzeichen.
+    * **Weiche Trennstriche** (Soft Hyphens) und unsichtbare Zeichen werden entfernt, Sonderleerzeichen werden zu normalen Leerzeichen. Über einen Zeilenumbruch hinweg verbindet ein weicher Trennstrich die Wortteile immer (`Rüs­⏎tung` → `Rüstung`). Folgt ihm auf derselben Zeile ein Leerzeichen, wird nur verbunden, wenn ein Kleinbuchstabe folgt, der keine Aufzählung einleitet (`Be­ schäftigte` → `Beschäftigte`, aber `Steuer­ und Sozialrecht` und `Maynard­ Keynes` bleiben getrennt). Bisher wurde in diesem Fall immer verbunden, was Wörter verklebte.
+    * **Zero-Width Space (U+200B) und Steuerzeichen** werden zu einem Leerzeichen, nicht gelöscht. In PDFs dienen sie gelegentlich als einziger Worttrenner (z. B. ein Leerzeichen-Glyph ohne Unicode-Zuordnung); Löschen klebt dann die Wörter zusammen. Überzählige Leerzeichen werden ohnehin zusammengefasst. Anlass war das Zeitenwende-Korpus, in dem rund 1,6 % der KWIC-Zeilen verklebte Wörter enthalten (s. `Readme Pipeline.md`, Stolpersteine); ob sie von hier oder aus der PDF-Extraktion stammen, ließ sich nicht mehr klären.
     * **Geschützte und typografische Bindestriche** (U+2011, U+2010) werden zum normalen Bindestrich. Sonst zerfällt `3‑Prozent` in `3` und `‑Prozent`, und `G‑7` stimmt nicht mit `G-7` überein.
 
     Diese Zeichen-Schritte (bis hierher) bilden die Funktion `normalize_chars`. Das Preprocessing (`pipeline_pre_ppmi.py`) wendet sie auf jedes Korpus an, auch auf solche, die nicht über diesen Import kommen (die Bundestagsreden).
@@ -541,7 +555,8 @@ def normalize_chars(text):
     """
     text = text.replace("\r\n", "\n").replace("\r", "\n")
     text = unicodedata.normalize("NFC", text)
-    text = SOFT_HYPHEN.sub("", text)
+    text = SOFT_HYPHEN_LINE.sub("", text)
+    text = SOFT_HYPHEN_SPACE.sub("", text)
     return text.translate(CHAR_MAP)
 
 

@@ -668,7 +668,85 @@ der die Zellen tatsächlich liegen (nicht mehr Diagnose, sondern Konstruktion):
 > (Hubness; CSLS und Mutual Proximity) stehen in
 > `stages/03_postprocessing/pipeline_post_diagnose.py`.
 
+> **Neu 2026-12-16 (post, große Korpora):** Ausnahme von „die Pipeline
+> filtert nicht“: Kontextwörter mit `n_cooc` < 2 fehlen im Suchraum
+> (`SPACE_MIN_COOC = 2` in `pipeline_post.py`). Matrix, SVD und Vektoren sind
+> unverändert, nur der Export für das Backend ist kleiner (Zeitenwende:
+> 5,55 Mio. von 9,67 Mio. Kontextwörtern fallen weg; Begründung in Methodology
+> 1.10). Außerdem rechnet post die volle Kosinus-Tabelle (Zeilen × alle
+> Kontextwörter) nicht mehr aus, das wären beim Zeitenwende-Korpus 1,4 TiB.
+> Gerechnet werden nur die Kandidatenspalten, blockweise. Der Grundpegel ist
+> beim Mittelwert exakt (Skalarprodukt der Mittelwert-Vektoren), der Median
+> kommt aus einer Stichprobe von 2.000 Zeilen. Die Mindestbelegung wird per
+> Dropdown gewählt (50/100/150/200, 1 %, 2 %), mit Kandidatenzahl und
+> RAM-Schätzung je Option.
+
 ## Stolpersteine (PPMI-Pfad)
+
+- **Zeitenwende-Korpus: verklebte Wörter ohne Leerzeichen in den Quelldaten**
+  (festgestellt 2026-12-16). Rund 1,6 % der KWIC-Zeilen in
+  `zeitenwende_wh_export_ns_ba.csv` enthalten Textstücke ohne Leerzeichen,
+  z. B. „Kaczyński hattebeieinerParteiveranstaltungMitteJanuar die Losung“.
+  Stark betroffen sind die Süddeutsche Zeitung (11 %) und die Quelle
+  1379125278 (10 %), wenig betroffen FAZ, Welt, Bild, Zeit und Junge Welt
+  (unter 0,2 %); über die Jahre ist der Anteil gleichmäßig (1,2–2,3 %). Folgen:
+  Millionen Einmal-„Wörter“ im Vokabular, und die verklebten Wörter fehlen in
+  den Zählungen der echten Wörter, ungleich verteilt über die Publikationen
+  (Facette). Wahrscheinliche Ursache ist die PDF-Extraktion (PyMuPDF), die
+  Leerzeichen aus Zeichenabständen erschließen muss. Die Quelldateien sind
+  nicht mehr zugänglich, deshalb ist nicht endgültig auszuschließen, dass
+  `normalize_chars` in `pipeline_pre_dataimport.py` mitgewirkt hat: Es löscht
+  Zero-Width-Zeichen (U+200B–U+200D, U+2060, U+FEFF), C0-Steuerzeichen und
+  Leerzeichen nach einem weichen Trennstrich. Dienten solche Zeichen in einer
+  PDF als einziger Worttrenner, entsteht dieselbe Verklebung. Normale
+  Leerzeichen, Tabs, Zeilen- und Seitenumbrüche und Sonder-Leerzeichen
+  (NBSP, Thin Space usw.) werden korrekt zu einem Leerzeichen.
+  **Behoben 2026-12-16:** `normalize_chars` macht Zero-Width Space (U+200B) und
+  C0-Steuerzeichen jetzt zu einem Leerzeichen statt sie zu löschen. Ein
+  weicher Trennstrich mit folgendem Leerzeichen auf derselben Zeile verbindet
+  nur noch nach derselben Regel wie die Silbentrennung am Zeilenende (nach
+  Buchstabe/Ziffer, vor Kleinbuchstabe, nicht vor „und“, „oder“ usw.):
+  `Be­ schäftigte` → `Beschäftigte`, aber `Steuer­ und Sozialrecht` und
+  `Maynard­ Keynes` bleiben getrennt. Vorher wurde immer verbunden. Geprüft an
+  den 86 Fällen in den Bundestagsdaten; bekannter Fehlgriff: `Irgend­ wie`
+  bleibt getrennt. Über einen Zeilenumbruch hinweg wird wie bisher immer
+  verbunden. ZWNJ/ZWJ, Word Joiner und BOM werden weiter gelöscht (sie
+  verbinden). Wirkt erst bei einem neuen Import; der vorhandene
+  Zeitenwende-Export ist davon nicht betroffen.
+  **Nachträgliches Trennen geprüft 2026-12-16 (nicht umgesetzt):**
+  - *Trennen vor Großbuchstaben reicht nicht.* Großbuchstaben markieren nur den
+    Anfang von Substantiven und Namen; die kleingeschriebenen Wörter dazwischen
+    bleiben verklebt (`sagteeram | Freitagbeieinem | Treffenmit | …`). In einer
+    Stichprobe von 20.000 verklebten Einmal-Wörtern waren danach nur bei 18 %
+    alle Teile bekannte Wörter (60 % teilweise, 22 % keiner). Außerdem würden
+    rund 1.250 häufige echte Schreibweisen zerlegt (`GmbH`, `AfD`, `KfW`,
+    `EnBW`, `TecDAX`, Fondsnamen wie `DekaFonds`); Binnen-I (`LehrerInnen`)
+    ist mit 149 Lemmata kein Problem.
+  - *Trennen mit Wörterbuch funktioniert deutlich besser.* Test: Häufigkeiten
+    der Wortformen aus 3 Mio. Zeilen des Exports, Zerlegung in die
+    wahrscheinlichste Folge bekannter Formen (Viterbi über −log p).
+    Fließtext wird zu grob drei Vierteln richtig zerlegt
+    (`dassStalindiemodernsteRüstungsindustrie` → `dass Stalin die modernste
+    Rüstungsindustrie`); Fehler bei seltenen Wörtern, Namen und Satzzeichen
+    ohne folgendes Leerzeichen (`Fantasy ver sion`, `Räder n.V or`).
+    Kurszettel und TV-Programme bleiben Rauschen. Mit dem Vokabular aller
+    sauberen Publikationen statt einer Stichprobe wäre das Ergebnis besser.
+  - *Neu lemmatisieren ist nicht vollständig nötig.* Entweder nur die
+    betroffenen Zeilen (rund 1,6 %) durch Stanza schicken und zurückschreiben
+    (braucht einen eindeutigen Zeilenschlüssel; `id` ist die Dokument-ID),
+    oder ganz ohne Stanza Lemma und Wortart der Teile aus den sauberen,
+    bereits lemmatisierten Daten nachschlagen (häufigste Zuordnung Form →
+    Lemma/POS); für die Kookkurrenz-Zählung genügt das. Danach Kookkurrenzen,
+    emb und post neu.
+  - *Grenze:* Zielwörter innerhalb eines verklebten Strings wurden bei der
+    KWIC-Extraktion nie gefunden; diese Treffer fehlen und ließen sich nur mit
+    dem abgeschnittenen Kontext aus dem Export nachbilden.
+  - *Bewertung:* Für die Trajektorien der Aggregate gering (1,6 % der Zeilen,
+    gleichmäßig über die Zeit; das Rauschen im Vokabular hält der
+    Suchraum-Filter von den Nachbarn fern). Für den Vergleich der
+    Publikationen relevant (SZ 11 %). Empfehlung: vor einer Auswertung der
+    Facette Publikation oder einem endgültigen Lauf Wörterbuch-Trennung mit
+    Nachschlagen von Lemma/POS (ohne Stanza).
 
 Die ersten drei Punkte sind **allgemein** und gelten für jedes Notebook hier;
 alles ab „`randsumme_ziel` ist nicht die Zielwort-Trefferzahl" betrifft

@@ -1,6 +1,6 @@
 # Readme Scientific Methodology
 
-Stand: 2026-11-20
+Stand: 2026-12-16
 
 Dieses Dokument sammelt alle methodischen Entscheidungen der Pipeline an einem
 Ort: welche Verfahren verwendet werden, welche getestet und verworfen wurden und
@@ -81,7 +81,9 @@ weil sie bei jeder neuen Methodenentscheidung zu prüfen sind.
 3. **Raum unverändert, Auswahl filtern.** Seit 2026-10-01 wird die Matrix nicht
    mehr gefiltert. Filter wirken nur bei der Auswahl von Nachbarn und Ankern,
    und seit 2026-10-05 sind sie Optionen im Frontend. Die Pipeline liefert die
-   Attribute, der Nutzer filtert.
+   Attribute, der Nutzer filtert. **Einzige Ausnahme** (seit 2026-12-16):
+   Kontextwörter mit nur einer Kookkurrenz fehlen im exportierten Suchraum für
+   das Backend; Matrix und Vektoren bleiben unverändert (s. 1.10).
 4. **Zufallserwartung nicht abziehen, Belegung angleichen.** Rauschen und
    echter Unterschied addieren sich bei Kosinusabständen nicht. Wer die volle
    Zufallserwartung abzieht, zieht bei schwach belegten Einheiten zu viel ab,
@@ -621,6 +623,25 @@ Die Nachbarn des PPMI-Pfads sind ein **Kollokationsprofil**: Kontextwörter,
 die an derselben Stelle im Raum liegen wie die Zeile. Die Nachbarn des
 SGNS-Pfads sind **Wortnachbarn**: Wörter mit ähnlichem Gebrauch. Die beiden
 Listen sind nicht vergleichbar (s. 2.13).
+
+**Ausnahme: Einmal-Kontextwörter nicht im Suchraum (seit 2026-12-16).**
+Abweichend von Befund 3 („Raum unverändert, Auswahl filtern“) schreibt
+`pipeline_post.py` Kontextwörter mit `n_cooc` < 2 nicht in den Suchraum
+(`SPACE_MIN_COOC = 2`, `{bundle}.space_vectors.npy` und
+`{bundle}.space_index.parquet`). Das ist ein Filter auf die Auswahl, nicht auf
+den Raum: PPMI-Matrix, SVD, alle Vektoren, PCA und Koordinaten sind dieselben
+wie ohne Filter; die Wörter tragen weiter zur Matrix bei (der seltene Schwanz
+ist Signal, s. 2.2). Folge: Diese Wörter können im Frontend nie als Nachbarn
+erscheinen, auch nicht mit ausgeschalteten Filtern. Grund: Beim
+Zeitenwende-Korpus (punkt/quarter) kommen 5,55 Mio. von 9,67 Mio.
+Kontextwörtern nur ein einziges Mal vor; der vollständige Suchraum wäre
+11,6 GB groß. Ein solches Wort belegt genau eine Zeile, kann also keine
+sinnvolle Mindestbelegung (1.11) erreichen, und sein Vektor zeigt in dieselbe
+Richtung wie alle anderen Einmal-Wörter dieser Zeile. Ein großer Teil davon
+sind Verklebungen ohne Leerzeichen aus den Quelldaten und Zahlen (s. `Readme
+Pipeline.md`, Stolpersteine). `SPACE_MIN_COOC = 1` schreibt den vollständigen
+Suchraum. Das Kriterium ist bewusst nicht in die Matrix gewandert: Ein globaler
+Mindesthäufigkeitsfilter in der Matrix ist verworfen (2.2).
 
 **Testergebnisse:**
 

@@ -13,9 +13,46 @@ Vektor-Bundle, das VSV direkt laden kann. Beispielkorpus: Bundestagsreden
 | 2 Embedding      | `stages/02_embedding/pipeline_emb_ppmi.py`     | PPMI-SVD-Vektoren je Wort × Zeitscheibe |
 | 3 Postprocessing | `stages/03_postprocessing/pipeline_post.py`    | fertiges Bundle (JSON)                  |
 
-Jede Stufe liest aus `output/` der vorherigen. `*_diagnose.py` und
-`*_demo.py` sind begleitende Notebooks zur Prüfung von Verfahrensentscheidungen.
-Die Korpusdatei (`stages/01_preprocessing/input/`) ist nicht im Repo.
+`*_diagnose.py` und `*_demo.py` sind begleitende Notebooks zur Prüfung von
+Verfahrensentscheidungen. Die Korpusdateien (`stages/01_preprocessing/input/<projekt>/`)
+sind nicht im Repo.
+
+## Projekte und Ordner
+
+Ein Projekt ist ein Korpus mit seinen Einstellungen. Derzeit gibt es zwei:
+`bundestag` (Bundestagsreden, CPP-BT) und `zeitenwende` (Zeitungen und
+Zeitschriften). Die Projekt-ID wird in jedem Notebook in der ersten
+Einstellungszelle gesetzt und steht in allen Dateinamen.
+
+Jede Stufe hat je Projekt zwei Ordner:
+
+- **`input/<projekt>/`**: alles, was in dieser Stufe verarbeitet wird, also die
+  Quelldateien und auch die Zwischenergebnisse, die das Notebook später selbst
+  wieder einliest (z. B. KWIC-Treffer, lemmatisierte Treffer).
+- **`output/<projekt>/`**: die Ergebnisse, die in dieser Stufe nicht mehr
+  verändert werden. Alles, was vom Zeitraster abhängt, liegt in
+  `output/<projekt>/<raster>/` (`quarter`, `halfyear`, `year`).
+
+Die nächste Stufe liest direkt aus `output/` der vorigen, **kopiert wird
+nichts**. Einen eigenen `input/`-Ordner hat eine Stufe nur, wenn sie zusätzliche
+Eingaben braucht.
+
+```
+stages/01_preprocessing/
+  input/<projekt>/            Korpus, Zielwortliste, facet_values_*.csv,
+                              kwic_hits_<projekt>.csv, kwic_hits_lemmatized_stanza_<projekt>.parquet
+  output/<projekt>/           speaker_names_, spelling_map_, feminine_base_map_<projekt>.csv, …
+  output/<projekt>/<raster>/  kwic_hits_sliced_, cooc_counts_, corpus_meta_<projekt>_<raster>.*
+stages/02_embedding/
+  input/<projekt>/<raster>/   nur Zwischenspeicher der Diagnose (diagnose_cache/)
+  output/<projekt>/<raster>/  *_vectors_, target_slices_, context_words_, records_, emb_meta_<projekt>_<raster>.*
+stages/03_postprocessing/
+  input/                      anchors.csv, stopwords.txt (für alle Projekte)
+  output/<projekt>/<raster>/  <projekt>_ppmi_<raster>.json (Bundle) und Suchraum
+```
+
+Die KWIC-Extraktion verwendet immer das Satzfenster (NLTK Punkt, höchstens 20
+Wörter je Seite); ein Modus steht deshalb nicht mehr im Dateinamen.
 
 ## Weitere Dokumentation
 

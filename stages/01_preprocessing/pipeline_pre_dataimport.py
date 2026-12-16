@@ -165,7 +165,7 @@ def _():
 def _():
     mo.md(r"""
     ## Einstellungen
-    Die Eingabedateien werden im Ordner `input/editions` erwartet (auch in Unterordnern, z. B. ein Ordner pro Publikation). Dieser Ordner ist wie der gesamte Input nicht Teil des Git-Repos.
+    Die Eingabedateien werden im Ordner `input/zeitenwende/editions` erwartet (auch in Unterordnern, z. B. ein Ordner pro Publikation). Dieser Ordner ist wie der gesamte Input nicht Teil des Git-Repos.
 
     `EXPECTED_FILES` ist die erwartete Gesamtzahl an Ausgaben. Sie dient nur der Hochrechnung der Dateigröße, solange erst ein Teil der Daten vorliegt.
     """)
@@ -174,17 +174,31 @@ def _():
 
 @app.cell
 def _():
+    # project folder of this stage (see "Ordner" in README.md)
+    PROJECT = "zeitenwende"
+
     # folder with one text file per edition; subfolders are included
-    INPUT_DIR = BASE_DIR / "input" / "editions"
+    INPUT_DIR = BASE_DIR / "input" / PROJECT / "editions"
     FILE_GLOB = "*.txt"
 
-    # output: OUTPUT_BASENAME.csv, or OUTPUT_BASENAME_<year>.csv / _<year-month>.csv when split
-    OUTPUT_DIR = BASE_DIR / "output"
+    # corpus: OUTPUT_BASENAME.csv, or OUTPUT_BASENAME_<year>.csv / _<year-month>.csv when split.
+    # pipeline_pre_ppmi.py works on it in the same stage, so it goes to input/<project>/;
+    # the import report is a final result and goes to output/<project>/
+    OUTPUT_DIR = BASE_DIR / "input" / PROJECT
+    REPORT_DIR = BASE_DIR / "output" / PROJECT
     OUTPUT_BASENAME = "corpus_editions"
 
     # expected number of editions in the final corpus, for the size projection
     EXPECTED_FILES = 96_000
-    return EXPECTED_FILES, FILE_GLOB, INPUT_DIR, OUTPUT_BASENAME, OUTPUT_DIR
+    return (
+        EXPECTED_FILES,
+        FILE_GLOB,
+        INPUT_DIR,
+        OUTPUT_BASENAME,
+        OUTPUT_DIR,
+        PROJECT,
+        REPORT_DIR,
+    )
 
 
 @app.cell(hide_code=True)
@@ -290,7 +304,7 @@ def _():
     mo.md(r"""
     Der Schlüssel wird als Facettenwert (`facet_1`) geschrieben und ist die ID der Publikation im Bundle. Kommt dieselbe Publikation unter verschiedenen Schreibweisen vor (`der_spiegel`, `Spiegel`), bildet `MAGAZINE_NAMES` die Varianten auf eine ID ab. Schlüssel ohne Eintrag bleiben unverändert.
 
-    Die Anzeigenamen stehen nicht hier, sondern in `input/facet_values_publication.csv` (Spalten `id;label`, weitere Spalten möglich). Das Preprocessing übernimmt sie in das Bundle. Die IDs dieser Tabelle sind das Ziel der Abbildung. Die Übersicht weiter unten zeigt alle gefundenen IDs und ob sie in der Tabelle stehen.
+    Die Anzeigenamen stehen nicht hier, sondern in `input/zeitenwende/facet_values_publication.csv` (Spalten `id;label`, weitere Spalten möglich). Das Preprocessing übernimmt sie in das Bundle. Die IDs dieser Tabelle sind das Ziel der Abbildung. Die Übersicht weiter unten zeigt alle gefundenen IDs und ob sie in der Tabelle stehen.
     """)
     return
 
@@ -298,7 +312,7 @@ def _():
 @app.cell
 def _():
     # key from the file name (case as in the file name) -> publication ID (facet value, column id of
-    # input/facet_values_publication.csv); only needed where the key differs from the ID
+    # input/<project>/facet_values_publication.csv); only needed where the key differs from the ID
     MAGAZINE_NAMES = {
         # "der_spiegel": "spiegel",
         # "die_zeit": "zeit",
@@ -372,10 +386,10 @@ def _(files):
 
 
 @app.cell
-def _(files):
+def _(PROJECT, files):
     # overview per publication: check for spelling variants that should be merged in MAGAZINE_NAMES,
-    # and whether the ID has a display name in input/facet_values_publication.csv
-    _table = BASE_DIR / "input" / "facet_values_publication.csv"
+    # and whether the ID has a display name in input/<project>/facet_values_publication.csv
+    _table = BASE_DIR / "input" / PROJECT / "facet_values_publication.csv"
     _known = []
     if _table.is_file():
         with open(_table, encoding="utf-8-sig", newline="") as _fh:
@@ -712,6 +726,7 @@ def _(
     INPUT_DIR,
     OUTPUT_BASENAME,
     OUTPUT_DIR,
+    REPORT_DIR,
     collapse_whitespace,
     dehyphenate,
     files,
@@ -742,7 +757,8 @@ def _(
         )
 
     import_report = pl.DataFrame(_report_rows, infer_schema_length=None)
-    import_report.write_csv(OUTPUT_DIR / f"{OUTPUT_BASENAME}_report.csv")
+    REPORT_DIR.mkdir(parents=True, exist_ok=True)
+    import_report.write_csv(REPORT_DIR / f"{OUTPUT_BASENAME}_report.csv")
 
     _sizes = sum(_p.stat().st_size for _p in written_files)
     print(f"{len(written_files)} Datei(en) geschrieben, zusammen {_sizes / 1e9:,.2f} GB:")
@@ -755,7 +771,7 @@ def _(
 def _():
     mo.md(r"""
     ## Bericht
-    Zusammenfassung über alle Dateien; die vollständige Liste steht in `output/corpus_editions_report.csv`.
+    Zusammenfassung über alle Dateien; die vollständige Liste steht in `output/zeitenwende/corpus_editions_report.csv`.
     """)
     return
 
@@ -823,7 +839,7 @@ def _(import_report, written_files):
 def _():
     mo.md(r"""
     ## Anschluss an das Preprocessing
-    In `pipeline_pre_ppmi.py` unter „Einlesen der Daten“ das Korpus **„Zeitschriften-Ausgaben“** wählen. Es liest `output/corpus_editions.csv` bzw. alle Jahres- oder Monatsdateien (`corpus_editions_2025.csv`, …) in ihrer Reihenfolge. Die IDs werden dabei fortlaufend über alle Dateien vergeben. Rednernamen gibt es nicht, `speaker_names.csv` enthält dann nur die Kopfzeile.
+    In `pipeline_pre_ppmi.py` unter „Einlesen der Daten“ das Korpus **„Zeitschriften-Ausgaben“** wählen. Es liest `input/zeitenwende/corpus_editions.csv` bzw. alle Jahres- oder Monatsdateien (`corpus_editions_2025.csv`, …) in ihrer Reihenfolge. Die IDs werden dabei fortlaufend über alle Dateien vergeben. Rednernamen gibt es nicht, `output/zeitenwende/speaker_names_zeitenwende.csv` enthält dann nur die Kopfzeile.
 
     **Laufzeit:** Die KWIC-Extraktion durchläuft jedes Token in Python. Bei 30 bis 100 GB Text ist mit vielen Stunden zu rechnen. Die Lemmatisierung mit Stanza wächst mit der Zahl der Treffer, nicht mit der Textmenge, und kann nach einem Abbruch fortgesetzt werden.
     """)

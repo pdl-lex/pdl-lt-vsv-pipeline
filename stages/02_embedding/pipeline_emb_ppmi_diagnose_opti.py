@@ -69,13 +69,12 @@ def _(mo):
 def _(json, mo, np, pl, sp):
     # input selection, same naming as in pipeline_emb_ppmi.py
     PROJECT = "zeitenwende"
-    KWIC_VARIANT = "punkt"
     SLICE_GRID = "quarter"
-    _run = f"{PROJECT}_{KWIC_VARIANT}_{SLICE_GRID}"
+    _run = f"{PROJECT}_{SLICE_GRID}"
 
-    # the same files as pipeline_emb_ppmi.py reads (input/), and its results (output/)
-    _pre = mo.notebook_dir() / "input" / KWIC_VARIANT
-    _emb = mo.notebook_dir() / "output" / KWIC_VARIANT
+    # the same files as pipeline_emb_ppmi.py reads (output of the preprocessing), and its results
+    _pre = mo.notebook_dir().parent / "01_preprocessing" / "output" / PROJECT / SLICE_GRID
+    _emb = mo.notebook_dir() / "output" / PROJECT / SLICE_GRID
 
     # k and p as used in the last run of emb
     _meta = json.loads((_emb / f"emb_meta_{_run}.json").read_text(encoding="utf-8"))
@@ -153,13 +152,14 @@ def _(json, mo, np, pl, sp):
 
     # identifies the data for the result cache (sections 1 to 3)
     RUN = _run
+    RUN_DIR = f"{PROJECT}/{SLICE_GRID}"
     DATA_KEY = f"{_run}|{hits.height}|{n_columns}|{hit_counts.nnz}|{float(hit_counts.sum()):.12g}"
 
     def _de(n):
         return f"{n:,}".replace(",", ".")
 
     mo.md(
-        f"Projekt `{PROJECT}`, Variante `{KWIC_VARIANT}`, Raster `{SLICE_GRID}`. "
+        f"Projekt `{PROJECT}`, Raster `{SLICE_GRID}`. "
         f"Belege: {_de(hits.height)} aus {_de(hits['id'].n_unique())} Reden. "
         f"Matrix: {_de(n_rows)} Zeilen ({rows['target_lemma'].n_unique()} Zielwörter × "
         f"{len(slice_labels)} Zeitscheiben, nicht jede Kombination belegt), {_de(n_columns)} Kontextwörter. "
@@ -169,6 +169,7 @@ def _(json, mo, np, pl, sp):
     return (
         DATA_KEY,
         RUN,
+        RUN_DIR,
         SVD_K,
         SVD_P,
         hit_counts,
@@ -215,7 +216,7 @@ def _(mo):
 
     Für das *folding-in* gilt mit $V_k = F^\top U_k \Sigma_k^{-1}$: $x = m V_k \Sigma_k^{p-1} = (m F^\top)\, U_k\, \Sigma_k^{p-2}$. Die Matrix $V_k$ mit einer Zeile je Kontextwort wird dafür nicht gebraucht; es genügen die Skalarprodukte der Zeilen, $O F^\top$. Je Teilung werden die drei Gram-Matrizen $AA^\top$, $BB^\top$ und $BA^\top$ einmal berechnet. Sie werden in einfacher Genauigkeit (float32) gespeichert, weil sie den größten Teil des Speichers belegen; alle Produkte mit ihnen werden in doppelter Genauigkeit gerechnet. Die Kontrollzelle vergleicht die Eigenwerte mit einer Zerlegung ohne gespeicherte Gram-Matrix. Die Abschnitte 1, 2 und 3 werten sie gemeinsam aus: Abschnitt 2 verwendet die Teilmatrix der gefitteten Zeilen, Abschnitt 3 eine einzige Zerlegung für alle Ränge $k$.
 
-    Die Ergebnisse jeder Teilung werden zwischengespeichert (`cache/` neben dem Notebook, `DIAG_CACHE`). Ein abgebrochener Lauf setzt bei der nächsten fehlenden Teilung fort; nach einer Änderung der Daten oder der Parameter wird neu gerechnet. Eine Kontrollzelle prüft den Rechenweg vorab an einer Teilung.
+    Die Ergebnisse jeder Teilung werden zwischengespeichert (`input/[projekt]/[slice_grid]/diagnose_cache/`, `DIAG_CACHE`). Ein abgebrochener Lauf setzt bei der nächsten fehlenden Teilung fort; nach einer Änderung der Daten oder der Parameter wird neu gerechnet. Eine Kontrollzelle prüft den Rechenweg vorab an einer Teilung.
 
     ### Kennwerte
 
@@ -541,7 +542,7 @@ def _(mo, np, row_slice, row_word, sla, slice_labels, sp):
 @app.cell
 def _(
     DATA_KEY,
-    RUN,
+    RUN_DIR,
     SVD_K,
     SVD_P,
     counts_from_hits,
@@ -567,10 +568,11 @@ def _(
     KP_PS = sorted({1.0, 0.5, 0.0} | {SVD_P}, reverse=True)
     KP_REFERENCE = (SVD_K, SVD_P)
 
-    # results per split and of the full data are stored next to the notebook; the file name contains a hash of
-    # the data and of all parameters, so changed inputs are recomputed and never mixed with old results
+    # results per split and of the full data are stored in input/<project>/<slice_grid>/diagnose_cache/ (intermediate
+    # results of this stage); the file name contains a hash of the data and of all parameters, so changed inputs
+    # are recomputed and never mixed with old results
     DIAG_CACHE = True
-    _cache_dir = mo.notebook_dir() / "cache" / f"diagnose_{RUN}"
+    _cache_dir = mo.notebook_dir() / "input" / RUN_DIR / "diagnose_cache"
 
     def cached(name, params, compute):
         """compute(), stored on disk under name and a hash of the data and params. Returns (result, from cache)."""

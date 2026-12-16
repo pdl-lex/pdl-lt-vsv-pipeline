@@ -26,7 +26,7 @@ def _(mo):
     * **Embedding bzw. Vektorisierung (pipeline_emb.py)**
     * Nachbearbeitung und Generierung des Bundles (pipeline_post.py)
 
-    Die hier verwendeten Daten werden aus input/[kwic_variant] geladen. Dorthin kopiert sie der Schalter am Ende von pipeline_pre_ppmi.py aus dem Output-Verzeichnis des Preprocessing-Schritts.
+    Die hier verwendeten Daten werden direkt aus dem Output des Preprocessing geladen: `../01_preprocessing/output/[projekt]/[slice_grid]/`. Kopiert wird nichts.
 
     Zusätzlich zu diesem Pipeline-Schritt gibt es eine interaktive Demo, die die Funktionsweise von PPMI detailliert erläutert. Diese findet sich im Notebook *pipeline_emb_ppmi_demo.py*.
     """)
@@ -40,21 +40,13 @@ def _(mo):
 
     Von den im Pre-Processing erzeugten Daten werden nur die folgenden benötigt:
 
-    * kwic_hits_sliced_[projekt]_[kwic_variant]_[slice_grid].parquet: die lemmatisierten KWIC-Treffer mit Zeitscheibe.
-    * cooc_counts_[projekt]_[kwic_variant]_[slice_grid].csv: Kookkurenzen für Slice x Zielwort x Kontextwort.
-    * corpus_meta_[projekt]_[kwic_variant]_[slice_grid].json und cooc_counts_facets_[projekt]_[kwic_variant]_[slice_grid].parquet: Projekt (Name, Quelle), Deklaration der Facetten und die Kookkurrenzen je Facettenwert, für die Facetten-Zellen (records).
+    * kwic_hits_sliced_[projekt]_[slice_grid].parquet: die lemmatisierten KWIC-Treffer mit Zeitscheibe.
+    * cooc_counts_[projekt]_[slice_grid].csv: Kookkurenzen für Slice x Zielwort x Kontextwort.
+    * corpus_meta_[projekt]_[slice_grid].json und cooc_counts_facets_[projekt]_[slice_grid].parquet: Projekt (Name, Quelle), Deklaration der Facetten und die Kookkurrenzen je Facettenwert, für die Facetten-Zellen (records).
 
-    Folgende Varianten stehen zur Verfügung:
+    Zeitraster (slice_grid): "year", "halfyear" oder "quarter".
 
-    * KWIC mit einem Fenster von N Wörtern vor und nach der Fundstelle (Standard 20): "window20"
-    * KWIC mit Fenster identisch zum Satz, geparst mit NLTK  Punkt: "punkt"
-    * KWIC mit Fenster identisch zum Satz, geparst mit SoMaJo: "somajo"
-
-    * Zeitscheibengröße Jahre: "year"
-    * Zeitscheibengröße Halbjahre: "halfyear"
-    * Zeitscheibengröße Quartale: "quarter"
-
-    Standardmäßg werden im folgenden die Daten des Projekts "bundestag" für "punkt" und "halfyear" verarbeitet, also die Kookkurenzen mit Stanza-Punkt-Lemmatisierung und halbjährlicher Auflösung. In der folgenden Zelle können diese Variablen angepasst werden; die Projekt-ID ist dieselbe wie im Preprocessing (Abschnitt „Projekt“). Die Ausgaben landen in output/[kwic_variant]/, mit Projekt, Variante und Raster im Dateinamen.
+    In der folgenden Zelle werden Projekt und Raster gesetzt; die Projekt-ID ist dieselbe wie im Preprocessing (Abschnitt „Projekt“). Die Ausgaben landen in `output/[projekt]/[slice_grid]/`, mit Projekt und Raster im Dateinamen. Zusätzliche Eingaben dieser Stufe (z. B. Zwischenspeicher der Diagnose) liegen in `input/[projekt]/[slice_grid]/`.
     """)
     return
 
@@ -71,34 +63,34 @@ def _(mo):
 @app.cell
 def _():
     # input selection, same naming as the output files of pipeline_pre_ppmi.py
-    # all three values are passed on to pipeline_post.py via emb_meta_<run_name>.json
+    # both values are passed on to pipeline_post.py via emb_meta_<run_name>.json
     project = "zeitenwende"
-    kwic_variant = "punkt"
     slice_grid = "quarter"
 
     from pathlib import Path
 
-    # read from input/<kwic_variant>/, write to output/<kwic_variant>/ (one folder per method);
-    # run_name = <project>_<kwic_variant>_<slice_grid> is part of every file name
-    in_dir = Path(f"input/{kwic_variant}")
-    out_dir = Path(f"output/{kwic_variant}")
-    run_name = f"{project}_{kwic_variant}_{slice_grid}"
-    return in_dir, kwic_variant, out_dir, project, run_name, slice_grid
+    # read straight from the output of the preprocessing, write to output/<project>/<slice_grid>/
+    # (see "Ordner" in README.md); run_name = <project>_<slice_grid> is part of every file name
+    pre_dir = Path(f"../01_preprocessing/output/{project}/{slice_grid}")
+    out_dir = Path(f"output/{project}/{slice_grid}")
+    run_name = f"{project}_{slice_grid}"
+    assert pre_dir.is_dir(), f"Preprocessing-Ergebnisse fehlen: {pre_dir}"
+    return out_dir, pre_dir, project, run_name, slice_grid
 
 
 @app.cell
-def _(in_dir, pl, run_name):
+def _(pl, pre_dir, run_name):
     # slice as string, otherwise year slices ("2018") are inferred as i64 and don't match the parquet
-    cooc_counts = pl.read_csv(in_dir / f"cooc_counts_{run_name}.csv", schema_overrides={"slice": pl.Utf8})
+    cooc_counts = pl.read_csv(pre_dir / f"cooc_counts_{run_name}.csv", schema_overrides={"slice": pl.Utf8})
     cooc_counts
     return (cooc_counts,)
 
 
 @app.cell
-def _(in_dir, pl, run_name):
+def _(pl, pre_dir, run_name):
     # lazy: with large corpora the hits do not fit into memory comfortably; only the two
     # aggregations below (hits per row, dominant POS) read them, in streaming mode
-    kwic_hits_sliced = pl.scan_parquet(in_dir / f"kwic_hits_sliced_{run_name}.parquet")
+    kwic_hits_sliced = pl.scan_parquet(pre_dir / f"kwic_hits_sliced_{run_name}.parquet")
     kwic_hits_sliced.head(100).collect()
     return (kwic_hits_sliced,)
 
@@ -570,21 +562,20 @@ def _(S, Vt, eig_p, k, np, ppmi_positive_indexed, target_slice_vectors):
 
 
 @app.cell
-def _(in_dir, kwic_variant, pl, project, run_name, slice_grid):
+def _(pl, pre_dir, project, run_name, slice_grid):
     import json as _json
 
     # corpus metadata of pipeline_pre_ppmi.py: project (name, source) and the declaration of the
     # facets; empty facet list = corpus without facets
-    with open(in_dir / f"corpus_meta_{run_name}.json", encoding="utf-8") as _fh:
+    with open(pre_dir / f"corpus_meta_{run_name}.json", encoding="utf-8") as _fh:
         corpus_meta = _json.load(_fh)
-    assert (corpus_meta["project"], corpus_meta["kwic_variant"], corpus_meta["slice_grid"]) == (
+    assert (corpus_meta["project"], corpus_meta["slice_grid"]) == (
         project,
-        kwic_variant,
         slice_grid,
     ), "corpus_meta passt nicht zu den Einstellungen oben"
     facet_columns = [_f["column"] for _f in corpus_meta["facets"]]
 
-    cooc_counts_facets = pl.read_parquet(in_dir / f"cooc_counts_facets_{run_name}.parquet") if facet_columns else None
+    cooc_counts_facets = pl.read_parquet(pre_dir / f"cooc_counts_facets_{run_name}.parquet") if facet_columns else None
     print(f"Projekt {project}: {corpus_meta['name']}")
     print(f"Facetten: {', '.join(_f['label'] for _f in corpus_meta['facets']) or 'keine'}")
     cooc_counts_facets
@@ -685,20 +676,20 @@ def _(mo):
     mo.md(r"""
     ## Output
 
-    Für das Postprocessing werden die unten genannten Dateien übergeben, alle in output/[kwic_variant]/ (der Kopierschalter am Ende legt sie nach ../03_postprocessing/input/[kwic_variant]/). Da die Numpy-Matrizen nur Vektoren als Zahlenwerte enthalten, sind in den Parquet-Dateien die Zeilen- bzw. Spaltenbeschriftungen sowie weitere Daten (<> Vektoren) enthalten.
+    Für das Postprocessing werden die unten genannten Dateien übergeben, alle in `output/[projekt]/[slice_grid]/`; pipeline_post.py liest sie von dort. Da die Numpy-Matrizen nur Vektoren als Zahlenwerte enthalten, sind in den Parquet-Dateien die Zeilen- bzw. Spaltenbeschriftungen sowie weitere Daten (<> Vektoren) enthalten.
 
     * Zielwörter
-     * **target_slice_vectors_[projekt]_[kwic_variant]_[slice_grid].npy**: Zielwortvektoren pro Zeitscheibe (Zeile i gehört zu target_slice_idx in  target_slices.parquet)
-     * **target_slices_[projekt]_[kwic_variant]_[slice_grid].parquet**: target_slice_idx, Zielwort, Zeitscheibe, die Trefferzahl (n_hits) je Zeile und ob die Zeile in die SVD eingegangen ist (is_fitted)
+     * **target_slice_vectors_[projekt]_[slice_grid].npy**: Zielwortvektoren pro Zeitscheibe (Zeile i gehört zu target_slice_idx in  target_slices.parquet)
+     * **target_slices_[projekt]_[slice_grid].parquet**: target_slice_idx, Zielwort, Zeitscheibe, die Trefferzahl (n_hits) je Zeile und ob die Zeile in die SVD eingegangen ist (is_fitted)
 
     * Kontextwörter
-     * **context_vectors_[projekt]_[kwic_variant]_[slice_grid].npy**: Kontextwort-Vektoren (Zeile j gehört zu context_idx in context_words.parquet)
-     * **context_words_[projekt]_[kwic_variant]_[slice_grid].parquet**: context_idx, Kontextwort, Belegung (in wie vielen Zeilen PPMI > 0, Summe der Kookkurrenzen) und häufigste Wortart
+     * **context_vectors_[projekt]_[slice_grid].npy**: Kontextwort-Vektoren (Zeile j gehört zu context_idx in context_words.parquet)
+     * **context_words_[projekt]_[slice_grid].parquet**: context_idx, Kontextwort, Belegung (in wie vielen Zeilen PPMI > 0, Summe der Kookkurrenzen) und häufigste Wortart
     * Facetten-Zellen (records)
-     * **record_vectors_[projekt]_[kwic_variant]_[slice_grid].npy**: Vektoren der Facetten-Zellen, per folding-in im Raum der Aggregate (Zeile i gehört zu record_idx in records.parquet)
-     * **records_[projekt]_[kwic_variant]_[slice_grid].parquet**: record_idx, Zielwort, Zeitscheibe, Facettenwerte (facet_1, …) und Trefferzahl (n_hits). Ohne Facetten leer.
+     * **record_vectors_[projekt]_[slice_grid].npy**: Vektoren der Facetten-Zellen, per folding-in im Raum der Aggregate (Zeile i gehört zu record_idx in records.parquet)
+     * **records_[projekt]_[slice_grid].parquet**: record_idx, Zielwort, Zeitscheibe, Facettenwerte (facet_1, …) und Trefferzahl (n_hits). Ohne Facetten leer.
     * Metadaten
-     * **emb_meta_[projekt]_[kwic_variant]_[slice_grid].json**: Projekt (ID, Name, Quelle), KWIC-Variante, Zeitraster, k, p, der Frobenius-Anteil, die Mindesttrefferzahl für die SVD (min_hits_fit, null = alle Zeilen), die Zahl der Zeilen in der SVD, die Facetten-Deklaration aus dem Preprocessing (facets) und die Bezugsgrößen der records (record_marginals)
+     * **emb_meta_[projekt]_[slice_grid].json**: Projekt (ID, Name, Quelle), Zeitraster, k, p, der Frobenius-Anteil, die Mindesttrefferzahl für die SVD (min_hits_fit, null = alle Zeilen), die Zahl der Zeilen in der SVD, die Facetten-Deklaration aus dem Preprocessing (facets) und die Bezugsgrößen der records (record_marginals)
 
     U, S und Vt werden nicht gespeichert; aus der abgeschnittenen SVD gehen nur die Zeilen- und Kontextwortvektoren in die Ausgabe ein.
     """)
@@ -750,7 +741,6 @@ def _(
     eig_p,
     is_fitted,
     k,
-    kwic_variant,
     n_facet_cells,
     np,
     out_dir,
@@ -793,7 +783,7 @@ def _(
     # every matrix row has KWIC hits; null would point to a broken join
     assert target_slices_export["n_hits"].null_count() == 0
 
-    # create folder if necessary; every file name carries project, KWIC variant and slice grid
+    # create folder if necessary; every file name carries project and slice grid
     out_dir.mkdir(parents=True, exist_ok=True)
     _path = lambda stem, ext: out_dir / f"{stem}_{run_name}.{ext}"
 
@@ -809,7 +799,6 @@ def _(
         "project": project,
         "name": corpus_meta["name"],
         "source": corpus_meta["source"],
-        "kwic_variant": kwic_variant,
         "slice_grid": slice_grid,
         "k": k,
         "eig_p": eig_p,
@@ -837,21 +826,8 @@ def _(
     )
     print(f"Kontextwörter ohne POS: {context_words_export['pos'].null_count()}")
 
-    # everything pipeline_post.py reads, for the copy switch at the end
-    emb_output_files = [
-        str(_path(_stem, _ext))
-        for _stem, _ext in [
-            ("target_slice_vectors", "npy"),
-            ("context_vectors", "npy"),
-            ("target_slices", "parquet"),
-            ("context_words", "parquet"),
-            ("record_vectors", "npy"),
-            ("records", "parquet"),
-            ("emb_meta", "json"),
-        ]
-    ]
     emb_meta
-    return (emb_output_files,)
+    return
 
 
 @app.cell(hide_code=True)
@@ -923,36 +899,6 @@ def _(np, pl, slice_grid, target_slice_vectors, target_slices):
         pl.Series("cosine", target_slice_cosines[example_i][neighbor_idx]).round(3)
     )
     target_slice_neighbors
-    return
-
-
-@app.cell
-def _(mo):
-    copy_switch = mo.ui.switch(
-        value=True,
-        label="Nach 03_postprocessing/input kopieren (sonst nur output/)",
-    )
-    copy_switch
-    return (copy_switch,)
-
-
-@app.cell
-def _(copy_switch, emb_output_files, kwic_variant):
-    # copy to the input of the next stage
-    # output/ is this stage's workbench, ../03_postprocessing/input/<kwic_variant>/ is
-    # what pipeline_post.py works on. The files of the current run (kwic_variant,
-    # slice_grid) are copied.
-    import shutil as _shutil
-    from pathlib import Path as _Path
-
-    if copy_switch.value:
-        _next_dir = _Path(f"../03_postprocessing/input/{kwic_variant}")
-        _next_dir.mkdir(parents=True, exist_ok=True)
-        for _src in emb_output_files:
-            _shutil.copy2(_src, _next_dir / _Path(_src).name)
-            print(f"kopiert nach {_next_dir / _Path(_src).name}")
-    else:
-        print("nicht kopiert (Schalter aus) - liegt nur in output/")
     return
 
 

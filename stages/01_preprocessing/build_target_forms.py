@@ -1,9 +1,9 @@
 """
 Build the target word mapping for pipeline_pre_ppmi.py from the hand-made source list.
 
-Input:  input/target_list_nonfinal.csv  (one row per target word: head;form 1;form 2;...)
-Output: input/target_forms.csv   form;lemma;source  - one row per form, read by the pipeline
-        input/target_lemmas.csv  lemma;original_heads;n_forms - the target words without
+Input:  input/<project>/target_list_nonfinal.csv  (one row per target word: head;form 1;form 2;...)
+Output: input/<project>/target_forms.csv   form;lemma;source  - one row per form, read by the pipeline
+        input/<project>/target_lemmas.csv  lemma;original_heads;n_forms - the target words without
                                  inflected forms, with the source heads merged into each lemma
 
 The mapping is broad: spelling variants, transliterations and gendered forms all map to one
@@ -12,7 +12,7 @@ lemma (Belarus -> Weißrussland, Soldat*innen -> Soldat). `source` says where a 
 "variante" (generated spelling variant). Multiword forms are dropped: the KWIC search works on
 whitespace tokens, they can never match.
 
-Run from stages/01_preprocessing:  python build_target_forms.py
+Run:  python build_target_forms.py [project]   (default: zeitenwende)
 Once the output is maintained by hand, this script is no longer needed.
 """
 
@@ -27,9 +27,12 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from pipeline_pre_dataimport import normalize_chars  # noqa: E402
 
-SOURCE = HERE / "input" / "target_list_nonfinal.csv"
-OUT_FORMS = HERE / "input" / "target_forms.csv"
-OUT_LEMMAS = HERE / "input" / "target_lemmas.csv"
+# project folder: input/<project>/ (see "Ordner" in README.md)
+PROJECT = sys.argv[1] if len(sys.argv) > 1 else "zeitenwende"
+PROJECT_DIR = HERE / "input" / PROJECT
+SOURCE = PROJECT_DIR / "target_list_nonfinal.csv"
+OUT_FORMS = PROJECT_DIR / "target_forms.csv"
+OUT_LEMMAS = PROJECT_DIR / "target_lemmas.csv"
 
 # --- 1. hand-made corrections ------------------------------------------------------------------
 # canonical lemma per source head (merges and renames)

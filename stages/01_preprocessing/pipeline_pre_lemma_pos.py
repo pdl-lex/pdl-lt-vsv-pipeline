@@ -18,13 +18,13 @@ def _():
 
 
 @app.cell
-def _(normalize_chars, re):
-    # target word list: form -> lemma (input/target_forms.csv, built by build_target_forms.py)
+def _(in_dir, normalize_chars, re):
+    # target word list: form -> lemma (input/<project>/target_forms.csv, built by build_target_forms.py)
     # columns form;lemma;source with header, UTF-8 (with or without BOM), separator ";"
     import csv
 
     target_form_lemmas = {}  # form -> lemma
-    with open("input/target_forms.csv", encoding="utf-8-sig", newline="") as _fh:
+    with open(in_dir / "target_forms.csv", encoding="utf-8-sig", newline="") as _fh:
         for _row in csv.DictReader(_fh, delimiter=";"):
             # same character normalization as the corpus, otherwise e.g. a U+2011 hyphen never matches
             _form = normalize_chars(_row["form"].strip())
@@ -51,10 +51,16 @@ def _(normalize_chars, re):
 def _(Path):
     # fixed settings for this corpus (pre-generated KWIC hits, quarters only, no speakers)
     project = "zeitenwende"
-    kwic_variant = "punkt"
     slice_grid = "quarter"
-    # part of all file names; pipeline_emb_ppmi.py expects <project>_<kwic_variant>_<slice_grid>
-    run_id = f"{project}_{kwic_variant}"
+    # part of all file names; pipeline_emb_ppmi.py expects <project>_<slice_grid>
+    run_id = project
+    # directories (see "Ordner" in README.md): input/<project>/ = source files and intermediate
+    # results read again in this notebook; output/<project>/ = final results;
+    # output/<project>/<slice_grid>/ = results per slice grid, read by pipeline_emb_ppmi.py
+    in_dir = Path("input") / project
+    out_dir = Path("output") / project
+    grid_dir = out_dir / slice_grid
+    grid_dir.mkdir(parents=True, exist_ok=True)
     # language models (Stanza, spaCy), repo root
     assets_dir = Path(__file__).resolve().parents[2] / "assets"
     MISSING_FACET_VALUE = "nicht zugeordnet"
@@ -67,7 +73,9 @@ def _(Path):
         assets_dir,
         bundle_facets,
         facet_columns,
-        kwic_variant,
+        grid_dir,
+        in_dir,
+        out_dir,
         project,
         project_meta,
         run_id,
@@ -76,14 +84,12 @@ def _(Path):
 
 
 @app.cell
-def _(Path, pl, run_id):
-    # Read pre-generated list (written by the extraction in an earlier step)
-
-    out_dir = Path("output")
-    filename= "zeitenwende_wh_export_ns_ba.csv"
+def _(in_dir, out_dir, pl, run_id):
+    # Read pre-generated list (written by the extraction in an earlier step, pipeline_pre_csvfinish.py)
+    filename = "zeitenwende_wh_export_ns_ba.csv"
 
     kwic_hits = pl.read_csv(
-        out_dir / filename,
+        in_dir / filename,
         null_values="NA",
         schema_overrides={"facet_1": pl.String},
     )
@@ -195,7 +201,16 @@ def _(Path, pl, run_id):
 
     # kwic_hits = kwic_hits.head(20_000)
     kwic_hits
-    return kwic_hits, out_dir
+    return (kwic_hits,)
+
+
+@app.cell
+def _(out_dir, pl, project):
+    # corpus without speakers: empty list (header only), read by pipeline_post.py, which then removes nothing
+    _path = out_dir / f"speaker_names_{project}.csv"
+    pl.DataFrame(schema={"name": pl.Utf8}).write_csv(_path)
+    print(f"Gespeichert: {_path} (nur Kopfzeile)")
+    return
 
 
 @app.cell(hide_code=True)
@@ -233,7 +248,7 @@ def _(nlp, target_forms):
 
 
 @app.cell(hide_code=True)
-def _(kwic_hits, mo, nlp, out_dir, pl, run_id, target_lemma_map_spacy):
+def _(kwic_hits, mo, nlp, in_dir, pl, run_id, target_lemma_map_spacy):
     # deactivated because Stanza is preferred
     # deactivated by default because it requires several minutes to run. instead, a pre-calculated list is loaded below.
 
@@ -271,7 +286,7 @@ def _(kwic_hits, mo, nlp, out_dir, pl, run_id, target_lemma_map_spacy):
 
     # store results as parquet file
     kwic_hits_lemmatized_spacy.write_parquet(
-        out_dir / f"kwic_hits_lemmatized_spacy_{run_id}.parquet"
+        in_dir / f"kwic_hits_lemmatized_spacy_{run_id}.parquet"
     )
 
     kwic_hits_lemmatized_spacy
@@ -739,7 +754,7 @@ def lemmatize_kwic_hits(
 @app.cell(hide_code=True)
 def _(mo):
     mo.md(r"""
-    Die Lemmatisierung des Kontexts läuft in Stapeln zu 20.000 Treffern, jeder Stapel wird sofort als Teildatei gespeichert (`output/kwic_hits_lemmatized_stanza_<projekt>_<variante>_parts/`). Wird der Lauf abgebrochen, setzt der nächste Lauf beim ersten fehlenden Stapel fort. Das gilt nur, solange die KWIC-Treffer, die Zielwortliste und die Mapping-Einstellungen dieselben sind, sonst wird neu begonnen. Am Ende werden die Teile zu einer Datei zusammengeführt und gelöscht.
+    Die Lemmatisierung des Kontexts läuft in Stapeln zu 20.000 Treffern, jeder Stapel wird sofort als Teildatei gespeichert (`input/<projekt>/kwic_hits_lemmatized_stanza_<projekt>_parts/`). Wird der Lauf abgebrochen, setzt der nächste Lauf beim ersten fehlenden Stapel fort. Das gilt nur, solange die KWIC-Treffer, die Zielwortliste und die Mapping-Einstellungen dieselben sind, sonst wird neu begonnen. Am Ende werden die Teile zu einer Datei zusammengeführt und gelöscht.
 
     **Parallele Prozesse.** Stanza lastet pro Prozess nur einen CPU-Kern aus, und eine GPU kaum. Deshalb rechnen mehrere Prozesse (`lemmatize_worker.py`) gleichzeitig an verschiedenen Stapeln. Auf das Ergebnis hat ihre Zahl keinen Einfluss, sie darf auch zwischen zwei Läufen geändert werden. Faustregel: höchstens so viele wie CPU-Kerne; mit GPU muss außerdem Prozesse × Grafikspeicher je Prozess in den Grafikspeicher passen, mit etwas Reserve. Meldungen der Prozesse stehen während des Laufs in `worker_<n>.log` im Ordner der Teildateien.
 
@@ -785,7 +800,7 @@ def _(
     map_contexts,
     mo,
     n_workers,
-    out_dir,
+    in_dir,
     pl,
     run_id,
     run_lemma,
@@ -834,7 +849,7 @@ def _(
 
     # store results as parquet file, in the same folder and under the same name as read below
     # (the cell below has to be run again afterwards, it does not depend on this one)
-    _out = out_dir / f"kwic_hits_lemmatized_stanza_{run_id}.parquet"
+    _out = in_dir / f"kwic_hits_lemmatized_stanza_{run_id}.parquet"
     _start = _time.time()
     with mo.status.progress_bar(
         total=kwic_hits.height, title="Lemmatisierung Kontext"
@@ -864,19 +879,19 @@ def _(
 
 
 @app.cell
-def _(out_dir, run_id):
+def _(in_dir, run_id):
     print(
-        f"Will load the following pregenerated list: '{out_dir}/kwic_hits_lemmatized_stanza_{run_id}.parquet'"
+        f"Will load the following pregenerated list: '{in_dir}/kwic_hits_lemmatized_stanza_{run_id}.parquet'"
     )
 
 
 @app.cell
-def _(out_dir, pl, run_id):
+def _(in_dir, pl, run_id):
     # loads a pre-calculated list (written by the lemmatization above, or by an earlier run).
     # Replace "stanza" with "spacy" to load the spacy lemmatization.
     # lazy: the following steps stream through the file instead of loading it at once
     kwic_hits_lemmatized = pl.scan_parquet(
-        out_dir / f"kwic_hits_lemmatized_stanza_{run_id}.parquet"
+        in_dir / f"kwic_hits_lemmatized_stanza_{run_id}.parquet"
     )
     kwic_hits_lemmatized.head(100).collect()
     return (kwic_hits_lemmatized,)
@@ -893,7 +908,7 @@ def _(mo):
     * Der hohe Faktor schützt Paare, bei denen beide Schreibungen echte Wörter sind (`Buße`/`Busse`) und Namen (`Heß`, `Krauß`). Eine kleine Ausnahmeliste fängt Restfehler ab.
     * Lemmata, deren ss-Schreibung im Lauf nirgends als Wort vorkommt, bleiben unverändert (z. B. `mißglückt`, Bundestagslauf: wenige Dutzend Tokens).
 
-    Die Zuordnung wird als `output/spelling_map_<projekt>_<variante>.csv` gespeichert. Der Schritt läuft vor „Movierte Feminina“ und braucht keine neue Lemmatisierung. Wörter der Zielwortliste sind nicht betroffen, sie haben ihr Lemma bereits aus der Liste.
+    Die Zuordnung wird als `output/<projekt>/spelling_map_<projekt>.csv` gespeichert. Der Schritt läuft vor „Movierte Feminina“ und braucht keine neue Lemmatisierung. Wörter der Zielwortliste sind nicht betroffen, sie haben ihr Lemma bereits aus der Liste.
     """)
 
 
@@ -1013,7 +1028,7 @@ def _(mo):
     * Grundform ist der Stamm oder Stamm + *e*, erst danach dieselben ohne Umlaut, jeweils der häufigste, der im Lauf als nicht-feminines Substantiv vorkommt. Bei Komposita ohne belegte Grundform hilft das Grundwort (`Bundesfamilienministerin` → `Ministerin` → `Bundesfamilienminister`). Sonst bleibt die feminine Form.
     * Eine kleine Ausnahmeliste fängt Restfehler ab (`Polin` → `Pole` statt `Pol`; `Engin` ist ein Vorname).
 
-    Die Zuordnung wird als `output/feminine_base_map_<projekt>_<variante>.csv` gespeichert und kann dort geprüft werden. Wörter der Zielwortliste sind nicht betroffen, sie haben ihr Lemma bereits aus der Liste. Läufe von vor 2026-11-17 haben keine Spalte `context_gender`; für sie entfällt der Schritt.
+    Die Zuordnung wird als `output/<projekt>/feminine_base_map_<projekt>.csv` gespeichert und kann dort geprüft werden. Wörter der Zielwortliste sind nicht betroffen, sie haben ihr Lemma bereits aus der Liste. Läufe von vor 2026-11-17 haben keine Spalte `context_gender`; für sie entfällt der Schritt.
     """)
 
 
@@ -1177,7 +1192,7 @@ def _(
     MISSING_FACET_VALUE,
     facet_columns,
     kwic_hits_contexts,
-    out_dir,
+    grid_dir,
     pl,
     run_id,
     slice_grid,
@@ -1188,75 +1203,13 @@ def _(
     # reduced to the base form)
     kwic_hits_sliced = slice_kwic_hits(kwic_hits_contexts, facet_columns, MISSING_FACET_VALUE)
 
-    _path = out_dir / f"kwic_hits_sliced_{run_id}_{slice_grid}.parquet"
+    _path = grid_dir / f"kwic_hits_sliced_{run_id}_{slice_grid}.parquet"
     _tmp = _path.with_name(_path.stem + ".tmp.parquet")
     kwic_hits_sliced.sink_parquet(_tmp)
     _tmp.replace(_path)
 
     pl.read_parquet(_path, n_rows=100)
     return (kwic_hits_sliced,)
-
-
-@app.function
-def shuffle_contexts(
-    kwic_hits, columns=("context_lemmas", "context_pos_tags", "context_gender"), seed=42
-):
-    """
-    Shuffle the word order within each context; lazy in, lazy out.
-
-    Only the words of one row are permuted, never across rows. The parallel list columns
-    (lemmas, POS tags, genders) get the same permutation, so they stay aligned. Columns that
-    are missing (context_gender with spaCy) are skipped. Reproducible for a given seed.
-    """
-    import polars as pl
-
-    names = kwic_hits.collect_schema().names()
-    cols = [c for c in columns if c in names]
-    # permutation per row: indices 0..n-1 sorted by a seeded hash; the indices are offset by
-    # row * M before hashing, so rows of the same length get different permutations
-    M = 1 << 20  # larger than any context length
-    start = pl.col("_row").cast(pl.Int64) * M
-    perm = pl.int_ranges(start, start + pl.col(cols[0]).list.len()).list.eval(
-        pl.element().sort_by(pl.element().hash(seed=seed)) % M
-    )
-    return (
-        kwic_hits.with_row_index("_row")
-        .with_columns(perm.alias("_perm"))
-        .with_columns(pl.col(c).list.gather(pl.col("_perm")) for c in cols)
-        .drop("_row", "_perm")
-    )
-
-
-@app.cell
-def _(kwic_hits_sliced, out_dir, pl, run_id, slice_grid):
-    # same file as above, but with the word order shuffled within each context (control
-    # condition for order-sensitive methods); counts based on bags of words are unaffected
-    _path = (
-        out_dir
-        / f"kwic_hits_sliced_{run_id}_{slice_grid}_shuffled.parquet"
-    )
-    _tmp = _path.with_name(_path.stem + ".tmp.parquet")
-    shuffle_contexts(kwic_hits_sliced).sink_parquet(_tmp)
-    _tmp.replace(_path)
-
-    # plain CSV copy for viewing: list columns joined with single spaces
-    _csv = _path.with_suffix(".csv")
-    _csv_tmp = _csv.with_name(_csv.stem + ".tmp.csv")
-    (
-        pl.scan_parquet(_path)
-        .drop(
-            [
-                "target_form",
-                "context_before",
-                "context_after",
-            ]
-        )
-        .with_columns(pl.col(pl.List(pl.String)).list.join(" "))
-        .sink_csv(_csv_tmp)
-    )
-    _csv_tmp.replace(_csv)
-
-    pl.read_parquet(_path, n_rows=100)
 
 
 @app.cell(hide_code=True)
@@ -1333,13 +1286,12 @@ def _(facet_columns, kwic_hits_sliced, pl):
 @app.cell
 def _(
     MISSING_FACET_VALUE,
-    Path,
     bundle_facets,
     cooc_counts,
     cooc_counts_facets,
     facet_values,
-    kwic_variant,
-    out_dir,
+    grid_dir,
+    in_dir,
     project,
     project_meta,
     run_id,
@@ -1348,26 +1300,26 @@ def _(
     import json as _json
 
     _name = f"{run_id}_{slice_grid}"
-    _cooc_path = out_dir / f"cooc_counts_{_name}.csv"
+    _cooc_path = grid_dir / f"cooc_counts_{_name}.csv"
     cooc_counts.write_csv(_cooc_path)
     print(f"Gespeichert: {_cooc_path}")
 
     # facet-resolved counts and the corpus metadata (project, facets), read by pipeline_emb_ppmi.py;
     # an empty facet list means: corpus without facets, no records in the bundle
-    _facets_path = out_dir / f"cooc_counts_facets_{_name}.parquet"
+    _facets_path = grid_dir / f"cooc_counts_facets_{_name}.parquet"
     if bundle_facets:
         cooc_counts_facets.write_parquet(_facets_path)
         print(f"Gespeichert: {_facets_path}")
     else:
         _facets_path.unlink(missing_ok=True)
 
-    # labels and further attributes of the facet values (optional): input/facet_values_<facet id>.csv,
+    # labels and further attributes of the facet values (optional): input/<project>/facet_values_<facet id>.csv,
     # separator ";", UTF-8, column "id" = value in the corpus, "label" = display name, any further
     # columns (e.g. "ausrichtung") are passed on to facets_schema; values without entry keep label = id
     import csv as _csv
 
     def _with_attributes(facet):
-        _table = Path(f"input/facet_values_{facet['id']}.csv")
+        _table = in_dir / f"facet_values_{facet['id']}.csv"
         _attrs = {}
         if _table.is_file():
             with open(_table, encoding="utf-8-sig", newline="") as _fh:
@@ -1401,12 +1353,11 @@ def _(
         "project": project,
         "name": project_meta["name"],
         "source": project_meta["source"],
-        "kwic_variant": kwic_variant,
         "slice_grid": slice_grid,
         "missing_value": MISSING_FACET_VALUE,
         "facets": [_with_attributes(_f) for _f in bundle_facets],
     }
-    _meta_path = out_dir / f"corpus_meta_{_name}.json"
+    _meta_path = grid_dir / f"corpus_meta_{_name}.json"
     with open(_meta_path, "w", encoding="utf-8") as _fh:
         _json.dump(_declaration, _fh, ensure_ascii=False, indent=2)
     print(f"Gespeichert: {_meta_path}")
@@ -1416,14 +1367,7 @@ def _(
             + ", ".join(f"{_v['id']} ({_v['n_hits']:,})" for _v in _f["values"])
         )
 
-    # everything pipeline_emb_ppmi.py reads, for the copy switch at the end
-    pre_output_files = [
-        str(_cooc_path),
-        str(out_dir / f"kwic_hits_sliced_{_name}.parquet"),
-        str(_meta_path),
-        *([str(_facets_path)] if bundle_facets else []),
-    ]
-    return (pre_output_files,)
+    return
 
 
 @app.cell(hide_code=True)
@@ -1440,50 +1384,28 @@ def _(mo):
     mo.md(r"""
     ## Output
 
-    Als Ergebnis des Pre-Processing werden pro Projekt und KWIC-Extraktionsmethode (festes Fenster, NLTK Punkt und SoMaJo) die folgenden Dateien erzeugt. Alle liegen in `output/` und werden von dort auch wieder gelesen.
+    Alle Dateinamen enthalten die Projekt-ID, die vom Zeitraster abhängigen zusätzlich das Raster. Kopiert wird nichts: pipeline_emb_ppmi.py liest direkt aus `output/[projekt]/[slice_grid]/`, pipeline_post.py die Rednernamen aus `output/[projekt]/`.
 
-    * kwic_hits_[projekt]_[kwic_variant].csv: Treffer pro Zielwort, mit Kontext vor, Kontext nach, Zielwort, Datum und Facettenwerten (facet_1, …) des Dokuments. Ohne Facettenspalten bricht das Slicing ab: Extraktion neu starten.
-    * kwic_hits_[projekt]_[kwic_variant]_shuffled.csv: Dieselbe Datei, aber die Wörter innerhalb von Kontext vor und Kontext nach jeweils getrennt zufällig vertauscht (fester Seed). Zwischen den Treffern wird nichts vertauscht.
-    * dropped_editions_[projekt]_[kwic_variant].csv: Beim Einlesen entfernte doppelte Ausgaben, eine Zeile je Ausgabe (id), mit der behaltenen Ausgabe (kept_id) und dem Anteil gleicher Treffer (share).
-    * kwic_hits_lemmatized_stanza_[projekt]_[kwic_variant].parquet: Lemmatisierte Version der KWIC-Treffer. Standardmäßg wird Stanza für die Lemmatisierung verwendet. Code für spaCy ist enthalten, aber deaktiviert.
-    * feminine_base_map_[projekt]_[kwic_variant].csv: Zuordnung der movierten Feminina zur Grundform, zur Prüfung.
-    * kwic_hits_sliced_[projekt]_[kwic_variant]_[slice_grid].parquet: Die lemmatisierten Treffer mit Zeitscheibe.
-    * kwic_hits_sliced_[projekt]_[kwic_variant]_[slice_grid]_shuffled.parquet: Dieselbe Datei, aber die Wortfolge innerhalb jedes Kontexts zufällig vertauscht (Lemmata, POS-Tags und Genus parallel, fester Seed). Zwischen den Treffern wird nichts vertauscht.
-    * cooc_counts_[projekt]_[kwic_variant]_[slice_grid].csv: Kookkurenzen für Slice x Zielwort x Kontextwort.
-    * cooc_counts_facets_[projekt]_[kwic_variant]_[slice_grid].parquet: dieselben Kookkurrenzen, zusätzlich aufgeteilt nach Facettenwert (Spalten facet_1, …). Nur bei Korpora mit Facetten.
-    * corpus_meta_[projekt]_[kwic_variant]_[slice_grid].json: Projekt (ID, Name, Quelle), Laufparameter und Deklaration der Facetten für das Bundle (Spalte, ID, Bezeichnung, Werte mit Trefferzahl, Ersatzwert für fehlende Angaben). Leere Facettenliste = Korpus ohne Facetten.
+    **Eingabe und Zwischenergebnisse** in `input/[projekt]/`:
 
-    Der Kopierschalter unten legt die Dateien, die emb liest, nach `../02_embedding/input/[kwic_variant]/`.
+    * zeitenwende_wh_export_ns_ba.csv: die vorab erzeugten KWIC-Treffer (Export, siehe pipeline_pre_csvfinish.py).
+    * kwic_hits_lemmatized_stanza_[projekt].parquet: Lemmatisierte Version der KWIC-Treffer. Standardmäßg wird Stanza für die Lemmatisierung verwendet. Code für spaCy ist enthalten, aber deaktiviert.
+
+    **Ergebnisse** in `output/[projekt]/`:
+
+    * speaker_names_[projekt].csv: nur die Kopfzeile (Korpus ohne Redner), für pipeline_post.py.
+    * dropped_editions_[projekt].csv: Beim Einlesen entfernte doppelte Ausgaben, eine Zeile je Ausgabe (id), mit der behaltenen Ausgabe (kept_id) und dem Anteil gleicher Treffer (share).
+    * spelling_map_[projekt].csv: Zuordnung alter ß-Schreibungen zur neuen Schreibung, zur Prüfung.
+    * feminine_base_map_[projekt].csv: Zuordnung der movierten Feminina zur Grundform, zur Prüfung.
+
+    **Ergebnisse je Zeitraster** in `output/[projekt]/[slice_grid]/`:
+
+    * kwic_hits_sliced_[projekt]_[slice_grid].parquet: Die lemmatisierten Treffer mit Zeitscheibe.
+    * cooc_counts_[projekt]_[slice_grid].csv: Kookkurenzen für Slice x Zielwort x Kontextwort.
+    * cooc_counts_facets_[projekt]_[slice_grid].parquet: dieselben Kookkurrenzen, zusätzlich aufgeteilt nach Facettenwert (Spalten facet_1, …). Nur bei Korpora mit Facetten.
+    * corpus_meta_[projekt]_[slice_grid].json: Projekt (ID, Name, Quelle), Laufparameter und Deklaration der Facetten für das Bundle (Spalte, ID, Bezeichnung, Werte mit Trefferzahl, Ersatzwert für fehlende Angaben). Leere Facettenliste = Korpus ohne Facetten.
     """)
-
-
-@app.cell
-def _(mo):
-    copy_switch = mo.ui.switch(
-        value=True,
-        label="Nach 02_embedding/input kopieren",
-    )
-    copy_switch
-    return (copy_switch,)
-
-
-@app.cell
-def _(Path, copy_switch, kwic_variant, pre_output_files):
-    # copy to the input of the next stage
-    # output/ is this stage's workbench, ../02_embedding/input/<kwic_variant>/ is what
-    # pipeline_emb_ppmi.py works on. The files of the current run (kwic_variant,
-    # slice_grid) are copied.
-    import shutil
-
-    if copy_switch.value:
-        _next_dir = Path(f"../02_embedding/input/{kwic_variant}")
-        _next_dir.mkdir(parents=True, exist_ok=True)
-        _targets = [(_src, _next_dir) for _src in pre_output_files]
-        for _src, _dir in _targets:
-            shutil.copy2(_src, _dir / Path(_src).name)
-            print(f"kopiert nach {_dir / Path(_src).name}")
-    else:
-        print("nicht kopiert (Schalter aus) - liegt nur in output/")
+    return
 
 
 if __name__ == "__main__":

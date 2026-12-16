@@ -65,13 +65,12 @@ def _(mo):
 def _(json, mo, np, pl, sp):
     # input selection, same naming as in pipeline_emb_ppmi.py
     PROJECT = "bundestag"
-    KWIC_VARIANT = "punkt"
     SLICE_GRID = "halfyear"
-    _run = f"{PROJECT}_{KWIC_VARIANT}_{SLICE_GRID}"
+    _run = f"{PROJECT}_{SLICE_GRID}"
 
-    # the same files as pipeline_emb_ppmi.py reads (input/), and its results (output/)
-    _pre = mo.notebook_dir() / "input" / KWIC_VARIANT
-    _emb = mo.notebook_dir() / "output" / KWIC_VARIANT
+    # the same files as pipeline_emb_ppmi.py reads (output of the preprocessing), and its results
+    _pre = mo.notebook_dir().parent / "01_preprocessing" / "output" / PROJECT / SLICE_GRID
+    _emb = mo.notebook_dir() / "output" / PROJECT / SLICE_GRID
 
     # k and p as used in the last run of emb
     _meta = json.loads((_emb / f"emb_meta_{_run}.json").read_text(encoding="utf-8"))
@@ -150,7 +149,7 @@ def _(json, mo, np, pl, sp):
         return f"{n:,}".replace(",", ".")
 
     mo.md(
-        f"Projekt `{PROJECT}`, Variante `{KWIC_VARIANT}`, Raster `{SLICE_GRID}`. "
+        f"Projekt `{PROJECT}`, Raster `{SLICE_GRID}`. "
         f"Belege: {_de(hits.height)} aus {_de(hits['id'].n_unique())} Reden. "
         f"Matrix: {_de(n_rows)} Zeilen ({rows['target_lemma'].n_unique()} Zielwörter × "
         f"{len(slice_labels)} Zeitscheiben, nicht jede Kombination belegt), {_de(n_columns)} Kontextwörter. "

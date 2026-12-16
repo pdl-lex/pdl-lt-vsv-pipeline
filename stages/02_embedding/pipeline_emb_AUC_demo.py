@@ -42,11 +42,11 @@ def _(mo, np, pl, sp, svds):
     # same inputs and the same computation as pipeline_emb_ppmi_diagnose.py (split 0, SVD fitted on half A)
     import json
 
-    PROJECT, KWIC_VARIANT, SLICE_GRID = "bundestag", "punkt", "halfyear"
+    PROJECT, SLICE_GRID = "bundestag", "halfyear"
     SEED = 42
-    _run = f"{PROJECT}_{KWIC_VARIANT}_{SLICE_GRID}"
-    _pre = mo.notebook_dir() / "input" / KWIC_VARIANT
-    _emb = mo.notebook_dir() / "output" / KWIC_VARIANT
+    _run = f"{PROJECT}_{SLICE_GRID}"
+    _pre = mo.notebook_dir().parent / "01_preprocessing" / "output" / PROJECT / SLICE_GRID
+    _emb = mo.notebook_dir() / "output" / PROJECT / SLICE_GRID
 
     _meta = json.loads((_emb / f"emb_meta_{_run}.json").read_text(encoding="utf-8"))
     SVD_K, SVD_P = int(_meta["k"]), float(_meta["eig_p"])

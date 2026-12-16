@@ -89,23 +89,23 @@ def _(mo):
 def _(mo):
     mo.md(r"""
     ## Input
-    Geladen werden die Daten aus input/[kwic_variant]. Dorthin kopiert sie der Schalter am Ende von pipeline_emb_ppmi.py aus stages/02_embedding/output/[kwic_variant]; speaker_names_[projekt].csv kopiert pipeline_pre_ppmi.py nach input/.
-    Projekt, KWIC-Variante und Raster werden in der folgenden Zelle gesetzt, wie in emb. Alle Dateinamen enthalten sie ([projekt]_[kwic_variant]_[slice_grid]); das Bundle und der Suchraum werden als output/[kwic_variant]/[projekt]_ppmi_[kwic_variant]_[slice_grid].* geschrieben.
-    Pro Projekt, KWIC-Variante und Slice existieren diese Dateien:
+    Geladen werden die Daten direkt aus dem Output des Embedding, `../02_embedding/output/[projekt]/[slice_grid]/`, die Rednernamen aus dem Output des Preprocessing, `../01_preprocessing/output/[projekt]/speaker_names_[projekt].csv`. Kopiert wird nichts. Die handgepflegten Listen dieser Stufe (anchors.csv, stopwords.txt) liegen in `input/` und gelten für alle Projekte.
+    Projekt und Raster werden in der folgenden Zelle gesetzt, wie in emb. Alle Dateinamen enthalten sie ([projekt]_[slice_grid]); das Bundle und der Suchraum werden als `output/[projekt]/[slice_grid]/[projekt]_ppmi_[slice_grid].*` geschrieben.
+    Pro Projekt und Raster existieren diese Dateien:
     * Zielwörter
-     * **target_slice_vectors_[projekt]_[kwic_variant]_[slice_grid].npy**: Zielwortvektoren pro Zeitscheibe (Zeile i gehört zu target_slice_idx in  target_slices.parquet)
-     * **target_slices_[projekt]_[kwic_variant]_[slice_grid].parquet**: target_slice_idx, Zielwort, Zeitscheibe und die Trefferzahl (n_hits) je Zeile
+     * **target_slice_vectors_[projekt]_[slice_grid].npy**: Zielwortvektoren pro Zeitscheibe (Zeile i gehört zu target_slice_idx in  target_slices.parquet)
+     * **target_slices_[projekt]_[slice_grid].parquet**: target_slice_idx, Zielwort, Zeitscheibe und die Trefferzahl (n_hits) je Zeile
 
     * Kontextwörter
-     * **context_vectors_[projekt]_[kwic_variant]_[slice_grid].npy**: Kontextwort-Vektoren (Zeile j gehört zu context_idx in context_words.parquet)
-     * **context_words_[projekt]_[kwic_variant]_[slice_grid].parquet**: context_idx, Kontextwort, Belegung (in wie vielen Zeilen PPMI > 0, Summe der Kookkurrenzen) und häufigste Wortart
+     * **context_vectors_[projekt]_[slice_grid].npy**: Kontextwort-Vektoren (Zeile j gehört zu context_idx in context_words.parquet)
+     * **context_words_[projekt]_[slice_grid].parquet**: context_idx, Kontextwort, Belegung (in wie vielen Zeilen PPMI > 0, Summe der Kookkurrenzen) und häufigste Wortart
     * Facetten-Zellen (records)
-     * **record_vectors_[projekt]_[kwic_variant]_[slice_grid].npy**: Vektoren je Zielwort, Zeitscheibe und Facettenwert (Zeile i gehört zu record_idx in records.parquet)
-     * **records_[projekt]_[kwic_variant]_[slice_grid].parquet**: record_idx, Zielwort, Zeitscheibe, Facettenwerte und Trefferzahl (n_hits)
+     * **record_vectors_[projekt]_[slice_grid].npy**: Vektoren je Zielwort, Zeitscheibe und Facettenwert (Zeile i gehört zu record_idx in records.parquet)
+     * **records_[projekt]_[slice_grid].parquet**: record_idx, Zielwort, Zeitscheibe, Facettenwerte und Trefferzahl (n_hits)
     * Metadaten
-     * **emb_meta_[projekt]_[kwic_variant]_[slice_grid].json**: Projekt (ID, Name, Quelle), KWIC-Variante, Zeitraster, k, p, der Frobenius-Anteil und die Facetten-Deklaration (facets)
+     * **emb_meta_[projekt]_[slice_grid].json**: Projekt (ID, Name, Quelle), Zeitraster, k, p, der Frobenius-Anteil und die Facetten-Deklaration (facets)
 
-    Möchte man verschiedene Outputs für verschiedene Varianten erzeugen, muss der embedding-Schritt mehrfach durchlaufen werden.
+    Möchte man Outputs für verschiedene Raster erzeugen, muss der Embedding-Schritt für jedes Raster durchlaufen werden.
 
     In den folgenden Zellen werden die Daten einzeln geladen und zur besseren Veranschaulichung nochmals dargestellt.
     """)
@@ -113,27 +113,29 @@ def _(mo):
 
 @app.cell
 def _():
-    # same project, KWIC variant and slice grid as in pipeline_emb_ppmi.py
+    # same project and slice grid as in pipeline_emb_ppmi.py
     project = "zeitenwende"
-    kwic_variant = "punkt"
     slice_grid = "quarter"
 
     from pathlib import Path
 
-    # read from input/<kwic_variant>/, write to output/<kwic_variant>/ (one folder per method);
-    # run_name = <project>_<kwic_variant>_<slice_grid> is part of every file name
-    in_dir = Path(f"../02_embedding/output/{kwic_variant}")
-    out_dir = Path(f"output/{kwic_variant}")
-    run_name = f"{project}_{kwic_variant}_{slice_grid}"
-    return Path, in_dir, kwic_variant, out_dir, project, run_name, slice_grid
+    # read straight from the output of the embedding (and the speaker names from the output of the
+    # preprocessing), write to output/<project>/<slice_grid>/ (see "Ordner" in README.md);
+    # run_name = <project>_<slice_grid> is part of every file name
+    emb_dir = Path(f"../02_embedding/output/{project}/{slice_grid}")
+    pre_dir = Path(f"../01_preprocessing/output/{project}")
+    out_dir = Path(f"output/{project}/{slice_grid}")
+    run_name = f"{project}_{slice_grid}"
+    assert emb_dir.is_dir(), f"Embedding-Ergebnisse fehlen: {emb_dir}"
+    return Path, emb_dir, out_dir, pre_dir, project, run_name, slice_grid
 
 
 @app.cell
-def _(in_dir, np, run_name):
+def _(emb_dir, np, run_name):
     # target_slice_vectors.npy (target words per slice)
     # one row per target word and slice, row i belongs to target_slice_idx in target_slices
 
-    target_slice_vectors = np.load(in_dir / f"target_slice_vectors_{run_name}.npy")
+    target_slice_vectors = np.load(emb_dir / f"target_slice_vectors_{run_name}.npy")
 
     print(f"Die Vektor-Matrix der Zielwörter hat {target_slice_vectors.shape[1]} Spalten, definiert durch den Wert von k im Embedding-Schritt. Sie hat {target_slice_vectors.shape[0]} Zeilen. Das entspricht Zielwörter x Jahre (13) x Scheibengröße abzüglich nicht belegter Scheiben.")
 
@@ -142,11 +144,11 @@ def _(in_dir, np, run_name):
 
 
 @app.cell
-def _(in_dir, np, run_name):
+def _(emb_dir, np, run_name):
     # context_vectors.npy (context words)
     # one row per context word (column side of the SVD), row j belongs to context_idx in context_words_emb
 
-    context_vectors = np.load(in_dir / f"context_vectors_{run_name}.npy")
+    context_vectors = np.load(emb_dir / f"context_vectors_{run_name}.npy")
 
     print(f"Die Vektor-Matrix der Kontextwörter hat {context_vectors.shape[1]} Spalten, definiert durch den Wert von k im Embedding-Schritt. Sie hat {context_vectors.shape[0]} Zeilen: eine je Kontextwort-Lemma, das in mindestens einer Zelle (Zielwort × Zeitscheibe) einen PPMI-Wert > 0 hat. Das entspricht den Spalten der PPMI-Matrix.")
 
@@ -155,12 +157,12 @@ def _(in_dir, np, run_name):
 
 
 @app.cell
-def _(in_dir, pl, run_name):
+def _(emb_dir, pl, run_name):
     # vector row headers and data
     # target_slices
     # target_slice_idx, target_lemma, slice, n_hits
 
-    target_slices = pl.read_parquet(in_dir / f"target_slices_{run_name}.parquet")
+    target_slices = pl.read_parquet(emb_dir / f"target_slices_{run_name}.parquet")
 
     print(f"Die Tabelle 'target_slices' hat {target_slices.shape[1]} Spalten: Index, Lemma, Slice und Frequenz. Sie hat {target_slices.shape[0]} Zeilen:  Das entspricht Zielwörter x Jahre (13) x Scheibengröße abzüglich nicht belegter Scheiben. Der Index 'row i' passt zum Index von vectors (gleiche Zeilenzahl).")
 
@@ -170,12 +172,12 @@ def _(in_dir, pl, run_name):
 
 
 @app.cell
-def _(in_dir, pl, run_name):
+def _(emb_dir, pl, run_name):
     # context_vectors column headers and data
     # context_words_emb
     # context_idx, context_lemma, n_target_slices, n_cooc, pos
 
-    context_words_emb = pl.read_parquet(in_dir / f"context_words_{run_name}.parquet")
+    context_words_emb = pl.read_parquet(emb_dir / f"context_words_{run_name}.parquet")
 
     print(f"Die Tabelle 'context_words_emb' hat {context_words_emb.shape[1]} Spalten: Index, Kontext-Lemma, Anzahl der belegten Zellen, Anzahl der Vorkommen in den belegten Zellen, und POS. Sie hat {context_words_emb.shape[0]} Zeilen: eine je Kontextwort-Lemma, das in mindestens einer Zelle (Zielwort × Zeitscheibe) einen PPMI-Wert > 0 hat. Der Index 'column j' passt zum Index von context_vectors (gleiche Zeilenzahl). \n\nDer PPMI-Wert ist nur dann >0, wenn das Vorkommen häufiger ist als erwartet. Ein Kontextwort kanna lso durchaus häufiger auftauchen, wird aber nur gewertet, wenn das Vorkommen wahrscheinlich ist als zu erwarten war.\n\nn_occurrences ist immer gleich oder größer als n_target_slices. Mehrfach gezählt wird ein Kontextwort in drei Fällen: 1) Das Wort steht in mehreren KWIC-Kontexten derselben Zelle. 2) Das Wort steht mehrmals im selben Kontext. 3) Ein Satz enthält zwei Zielwörter. Dann gibt es zwei KWIC-Zeilen, und der Kontext wird für beide Zielwörter gezählt." )
 
@@ -184,16 +186,15 @@ def _(in_dir, pl, run_name):
 
 
 @app.cell
-def _(in_dir, json, kwic_variant, project, run_name, slice_grid):
+def _(emb_dir, json, project, run_name, slice_grid):
     # Meta Data
     # emb_meta.json
 
-    with open(in_dir / f"emb_meta_{run_name}.json", encoding="utf-8") as _f:
+    with open(emb_dir / f"emb_meta_{run_name}.json", encoding="utf-8") as _f:
         emb_meta = json.load(_f)
 
-    assert (emb_meta["project"], emb_meta["kwic_variant"], emb_meta["slice_grid"]) == (
+    assert (emb_meta["project"], emb_meta["slice_grid"]) == (
         project,
-        kwic_variant,
         slice_grid,
     ), "emb_meta passt nicht zu den Einstellungen oben"
 
@@ -202,11 +203,11 @@ def _(in_dir, json, kwic_variant, project, run_name, slice_grid):
 
 
 @app.cell
-def _(in_dir, np, pl, run_name):
+def _(emb_dir, np, pl, run_name):
     # facet cells (records): one row per target word, slice and facet value, vectors by folding-in
     # into the space of the aggregates (see pipeline_emb_ppmi.py, "Facetten-Zellen"); empty without facets
-    record_vectors = np.load(in_dir / f"record_vectors_{run_name}.npy")
-    records = pl.read_parquet(in_dir / f"records_{run_name}.parquet")
+    record_vectors = np.load(emb_dir / f"record_vectors_{run_name}.npy")
+    records = pl.read_parquet(emb_dir / f"records_{run_name}.parquet")
     assert (records["record_idx"].to_numpy() == np.arange(record_vectors.shape[0])).all()
     records
     return record_vectors, records
@@ -500,11 +501,11 @@ def _(mo):
 
 
 @app.cell
-def _(pl, project):
+def _(pl, pre_dir, project):
     # names of the persons speaking in the corpus, exported by pipeline_pre_ppmi.py (per project).
     # More precise than NER and without another NLP run, because it is an exact
     # list of real persons. Does not cover names of persons who are not speakers.
-    speaker_names = pl.read_csv(f"input/speaker_names_{project}.csv")["name"]
+    speaker_names = pl.read_csv(pre_dir / f"speaker_names_{project}.csv")["name"]
     return (speaker_names,)
 
 
@@ -922,7 +923,6 @@ def _(mo):
 def _(
     context_vectors_unit,
     context_words,
-    kwic_variant,
     neighbor_n_target_slices_min,
     neighbor_pos_allowed,
     np,
@@ -937,7 +937,7 @@ def _(
 ):
     # project, method and grid in the file name: bundles of several projects and runs can coexist,
     # also in backend/bundles (e.g. next to bundestag_sgns_year.json from the SGNS path)
-    bundle_base = f"{project}_ppmi_{kwic_variant}_{slice_grid}"
+    bundle_base = f"{project}_ppmi_{slice_grid}"
     out_dir.mkdir(parents=True, exist_ok=True)
 
     # EXCEPTION to "the pipeline does not filter" (see markdown above): context words with
@@ -1462,7 +1462,6 @@ def _(
     emb_meta,
     facets_schema,
     json,
-    kwic_variant,
     neighbor_space_meta,
     neighbors,
     out_dir,
@@ -1483,20 +1482,14 @@ def _(
         "year": "Jahre",
     }[slice_grid]
 
-    # KWIC mode from pre, passed on by emb ("window40", "punkt", "somajo")
-    # kwic_variant = emb_meta["kwic_variant"]
-    if kwic_variant.startswith("window"):
-        window_text = f"ein ±{kwic_variant.removeprefix('window')}-Wörter-Kontextfenster"
-    elif kwic_variant in ("punkt", "somajo"):
-        window_text = "satzbegrenzte Kontextfenster"
-    else:
-        window_text = f"Kontextfenster (Modus {kwic_variant})"
+    # the KWIC extraction of pre always uses the sentence (NLTK Punkt), at most 20 words on each side
+    window_text = "satzbegrenzte Kontextfenster"
 
     # metadata
     bundle_meta = {
-        # project name from pipeline_pre_ppmi.py (via emb_meta), with grid and KWIC variant, so that
+        # project name from pipeline_pre_ppmi.py (via emb_meta), with the grid, so that
         # bundles of different runs can be told apart in the bundle picker
-        "name": f"{emb_meta['name']} ({slice_title}, {kwic_variant})",
+        "name": f"{emb_meta['name']} ({slice_title})",
         "description": (
             f"{len(targets)} Zielwörter aus dem Zeitenwende-Wortfeld über "
             f"{len(time_slices)} Zeitscheiben ({slice_title.lower()}). "
@@ -1627,7 +1620,7 @@ def _(mo):
 @app.cell
 def _(Path, bundle_path, copy_switch, space_files):
     # copy to the backend
-    # output/<kwic_variant>/ is the pipeline's workbench, backend/bundles/ of the pdl-lt-vsv repo
+    # output/<project>/<slice_grid>/ is the pipeline's workbench, backend/bundles/ of the pdl-lt-vsv repo
     # (next to this repo) is what the app actually loads (flat; the file names carry project,
     # method and grid). The search space files belong to the bundle and are copied along.
     import shutil

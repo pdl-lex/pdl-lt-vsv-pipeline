@@ -1091,6 +1091,8 @@ def _(mo):
 
     Gerechnet wird mit den Vektoren des Suchraums (gespeichert als float32, gerechnet in float64). Bei gleichem Kosinus entscheidet die Zeile im Suchraum (row aufsteigend). Gerundet wird erst nach dem Sortieren.
 
+    Sortiert werden je Zeile nur die n_neighbors besten Kandidaten, nicht alle: Zuerst wird der n_neighbors-größte Kosinus bestimmt (np.partition), dann werden alle Kandidaten mit mindestens diesem Wert stabil sortiert (bei Gleichstand an der Grenze also auch die gleichauf liegenden). Das Ergebnis ist identisch mit einer vollständigen stabilen Sortierung, einschließlich der Reihenfolge bei Gleichstand; eine Prüfung vergleicht beide Verfahren an den ersten 200 Zeilen. Bei rund 190.000 Kandidaten spart das den größten Teil der Laufzeit (die vollständige Sortierung läuft auf einem Kern, rund 19 ms je Zeile).
+
     n_neighbors: Es werden nicht nur die Nachbarn für die Top-10-Liste erzeugt, sondern auch die für die Wortwolke um das Zielwort. Deswegen ist der Wert mit 150 relativ hoch.
     """)
 
@@ -1148,10 +1150,35 @@ def _(
     _k = min(n_neighbors, len(neighbor_candidate_rows))
     neighbor_top = np.empty((_n_queries, _k), dtype=np.int64)
     neighbor_scores = np.empty((_n_queries, _k), dtype=np.float64)
+
+    def _top_k_stable(_cos, _k):
+        # Same result as np.argsort(-_cos, axis=1, kind="stable")[:, :_k], without sorting
+        # the whole row: only the _k best entries are needed (n_neighbors), the order of the
+        # rest is never used.
+        # 1. np.partition finds the _k-th largest value of each row (no full sort).
+        # 2. All entries >= this value are taken: _k entries, or more if there are ties at
+        #    the boundary. flatnonzero returns them in ascending column order = ascending
+        #    search space row, as required by the tie rule.
+        # 3. Only this small set is sorted stably by cosine (descending), the first _k are kept.
+        if _k >= _cos.shape[1]:
+            return np.argsort(-_cos, axis=1, kind="stable")[:, :_k]
+        _kth = -np.partition(-_cos, _k - 1, axis=1)[:, _k - 1]
+        _out = np.empty((_cos.shape[0], _k), dtype=np.int64)
+        for _r in range(_cos.shape[0]):
+            _idx = np.flatnonzero(_cos[_r] >= _kth[_r])
+            _out[_r] = _idx[np.argsort(-_cos[_r, _idx], kind="stable")[:_k]]
+        return _out
+
     _block = 1024
     for _i in range(0, _n_queries, _block):
         _cosine = _queries64[_i : _i + _block] @ _cands64.T
-        _top = np.argsort(-_cosine, axis=1, kind="stable")[:, :_k]
+        _top = _top_k_stable(_cosine, _k)
+        if _i == 0:
+            # check against the full stable sort on the first rows (exact, incl. tie order)
+            _check = min(200, _cosine.shape[0])
+            assert np.array_equal(
+                _top[:_check], np.argsort(-_cosine[:_check], axis=1, kind="stable")[:, :_k]
+            ), "Top-k-Auswahl weicht von der vollständigen Sortierung ab"
         neighbor_top[_i : _i + _block] = _top
         neighbor_scores[_i : _i + _block] = np.take_along_axis(_cosine, _top, axis=1)
     del _cosine, _top

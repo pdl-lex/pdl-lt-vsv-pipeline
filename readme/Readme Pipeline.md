@@ -675,7 +675,12 @@ der die Zellen tatsächlich liegen (nicht mehr Diagnose, sondern Konstruktion):
 > 5,55 Mio. von 9,67 Mio. Kontextwörtern fallen weg; Begründung in Methodology
 > 1.10). Außerdem rechnet post die volle Kosinus-Tabelle (Zeilen × alle
 > Kontextwörter) nicht mehr aus, das wären beim Zeitenwende-Korpus 1,4 TiB.
-> Gerechnet werden nur die Kandidatenspalten, blockweise. Der Grundpegel ist
+> Gerechnet werden nur die Kandidatenspalten, blockweise; sortiert werden je
+> Zeile nur die `n_neighbors` besten (Schwelle per `np.partition`, dann stabile
+> Sortierung aller Kandidaten ab dieser Schwelle). Das ist identisch mit der
+> vollständigen stabilen Sortierung samt Gleichstandsregel, wird an den ersten
+> 200 Zeilen gegengeprüft und ist bei ~190.000 Kandidaten rund 40-mal
+> schneller (18 s statt 12,5 min). Der Grundpegel ist
 > beim Mittelwert exakt (Skalarprodukt der Mittelwert-Vektoren), der Median
 > kommt aus einer Stichprobe von 2.000 Zeilen. Die Mindestbelegung wird per
 > Dropdown gewählt (50/100/150/200, 1 %, 2 %), mit Kandidatenzahl und

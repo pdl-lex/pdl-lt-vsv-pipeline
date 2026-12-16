@@ -103,3 +103,9 @@ Prüfen, ob die Modelle laden (geht auch offline):
 [`SCHEMA.md`](SCHEMA.md) beschreibt das Bundle-Format – den Vertrag zwischen
 Pipeline und VSV. Die Datei ist **nur eine Kopie**: Das Master-Schema liegt in
 `pdl-lt-vsv/docs/SCHEMA.md`. Änderungen dort vornehmen und hierher kopieren.
+
+## Lizenz
+
+Quellcode und Dokumentation: [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/),
+© 2026 Wolfgang Huang, Bayerische Akademie der Wissenschaften.
+Ausnahmen (Daten, Logo, Fremdkomponenten) stehen in [`LICENSE`](LICENSE).

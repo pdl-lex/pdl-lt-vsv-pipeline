@@ -1,6 +1,7 @@
 [project]
 name = "pipeline"
 version = "0.1"
+license = "CC-BY-4.0"
 requires-python = ">=3.13,<3.14"
 dependencies = [
     "marimo>=0.24.0",

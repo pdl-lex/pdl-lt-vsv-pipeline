@@ -25,6 +25,10 @@ del/
 # Speedtest: Korpusauszug zu groß für GitHub (>100 MB), wird per --prepare erzeugt
 scripts/speedtest/data/corpus.csv
 
+# marimo-HTML-Exporte: Ergebnisse langer, teurer Läufe, nur lokal aufbewahren
+# (laden die marimo-Oberfläche beim Öffnen von jsdelivr; nicht veröffentlichen)
+stages/**/*.html
+
 # Local working files (Claude, notes, secrets, editor) - never versioned
 CLAUDE.md
 .claude/

@@ -410,7 +410,8 @@ sind also eher kurz. Laufzeiten sind nicht gemessen.
 ## 10. Reproduktion
 
 `stages/02_embedding/pipeline_emb_ppmi_diagnose.py`, Export
-`pipeline_emb_ppmi_diagnose.html` (Lauf 2026-11-19). Parameter Abschnitt 4:
+`pipeline_emb_ppmi_diagnose.html` (Lauf 2026-11-19; liegt nur lokal, nicht im Repo,
+weil der Lauf lang und teuer ist und der Export die marimo-Oberfläche vom CDN lädt). Parameter Abschnitt 4:
 `DRIFT_FLOOR` = h\* (mindestens `DRIFT_FLOOR_MIN = 10`), `DRIFT_N_DRAWS = 20`,
 `DRIFT_N_PERM = 99`, `DRIFT_N_BOOT = 1000`, Zufallszahlen aus `SEED`.
 Abschnitt 4 verwendet den Raum der vollständigen Daten aus Abschnitt 2

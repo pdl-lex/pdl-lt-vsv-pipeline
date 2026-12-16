@@ -25,9 +25,9 @@ def _():
     import polars as pl
     import scipy.linalg as sla
     import scipy.sparse as sp
-    from scipy.sparse.linalg import eigsh
+    from scipy.sparse.linalg import LinearOperator, eigsh
 
-    return BLAS_THREADS_PRESET, eigsh, hashlib, json, mo, np, pickle, pl, sla, sp
+    return BLAS_THREADS_PRESET, LinearOperator, eigsh, hashlib, json, mo, np, pickle, pl, sla, sp
 
 
 @app.cell(hide_code=True)
@@ -68,9 +68,9 @@ def _(mo):
 @app.cell
 def _(json, mo, np, pl, sp):
     # input selection, same naming as in pipeline_emb_ppmi.py
-    PROJECT = "bundestag"
+    PROJECT = "zeitenwende"
     KWIC_VARIANT = "punkt"
-    SLICE_GRID = "halfyear"
+    SLICE_GRID = "quarter"
     _run = f"{PROJECT}_{KWIC_VARIANT}_{SLICE_GRID}"
 
     # the same files as pipeline_emb_ppmi.py reads (input/), and its results (output/)
@@ -213,7 +213,7 @@ def _(mo):
 
     Die PPMI-Matrizen haben sehr viel mehr Spalten (Kontextwörter) als Zeilen. Alle Zerlegungen werden deshalb über die Gram-Matrix der Zeilen berechnet: Für eine Hälfte $F$ ist $F F^\top = U \Sigma^2 U^\top$ (Golub & Van Loan 2013, Kap. 8). Die Gram-Matrix hat eine Zeile und eine Spalte je Zeile der PPMI-Matrix und ist dicht. Ihre größten Eigenwerte und Eigenvektoren liefert eine Block-Krylov-Iteration mit Rayleigh-Ritz-Schritt (Musco & Musco 2015). Sie bricht ab, sobald das relative Residuum $\lVert F F^\top u - \lambda u \rVert / \lambda_1$ jedes gesuchten Eigenpaars unter `EIG_TOL` liegt; kleine Matrizen werden direkt zerlegt (LAPACK).
 
-    Für das *folding-in* gilt mit $V_k = F^\top U_k \Sigma_k^{-1}$: $x = m V_k \Sigma_k^{p-1} = (m F^\top)\, U_k\, \Sigma_k^{p-2}$. Die Matrix $V_k$ mit einer Zeile je Kontextwort wird dafür nicht gebraucht; es genügen die Skalarprodukte der Zeilen, $O F^\top$. Je Teilung werden die drei Gram-Matrizen $AA^\top$, $BB^\top$ und $BA^\top$ einmal berechnet. Die Abschnitte 1, 2 und 3 werten sie gemeinsam aus: Abschnitt 2 verwendet die Teilmatrix der gefitteten Zeilen, Abschnitt 3 eine einzige Zerlegung für alle Ränge $k$.
+    Für das *folding-in* gilt mit $V_k = F^\top U_k \Sigma_k^{-1}$: $x = m V_k \Sigma_k^{p-1} = (m F^\top)\, U_k\, \Sigma_k^{p-2}$. Die Matrix $V_k$ mit einer Zeile je Kontextwort wird dafür nicht gebraucht; es genügen die Skalarprodukte der Zeilen, $O F^\top$. Je Teilung werden die drei Gram-Matrizen $AA^\top$, $BB^\top$ und $BA^\top$ einmal berechnet. Sie werden in einfacher Genauigkeit (float32) gespeichert, weil sie den größten Teil des Speichers belegen; alle Produkte mit ihnen werden in doppelter Genauigkeit gerechnet. Die Kontrollzelle vergleicht die Eigenwerte mit einer Zerlegung ohne gespeicherte Gram-Matrix. Die Abschnitte 1, 2 und 3 werten sie gemeinsam aus: Abschnitt 2 verwendet die Teilmatrix der gefitteten Zeilen, Abschnitt 3 eine einzige Zerlegung für alle Ränge $k$.
 
     Die Ergebnisse jeder Teilung werden zwischengespeichert (`cache/` neben dem Notebook, `DIAG_CACHE`). Ein abgebrochener Lauf setzt bei der nächsten fehlenden Teilung fort; nach einer Änderung der Daten oder der Parameter wird neu gerechnet. Eine Kontrollzelle prüft den Rechenweg vorab an einer Teilung.
 
@@ -284,6 +284,11 @@ def _(mo, np, row_slice, row_word, sla, slice_labels, sp):
     # Gram route (see "Rechenweg"): all decompositions go through F F^T, never through the context-word side
     GRAM_DENSE_SHARE = 0.025   # columns occupied in at least this share of the rows are multiplied as dense blocks
     GRAM_DENSE_BLOCK = 2048    # columns per dense block
+    GRAM_ROW_BLOCK = 2048      # rows per block when a Gram matrix is built or multiplied (bounds temporary memory)
+    # Gram matrices are stored in single precision: they are the largest objects (rows x rows each, three per split)
+    # and float32 halves their memory. Every product with them is computed block by block in double precision, so
+    # only the rounding of the stored entries (relative 6e-8) enters; the control cell checks the effect.
+    GRAM_DTYPE = np.float32
     EIG_TOL = 1e-6             # largest relative residual ||G u - w u|| / w_1 of an eigenpair
     EIG_MAX_BASIS = 15000      # largest Krylov basis (columns); beyond it the matrix is decomposed directly
     KP_RANK_TOL = 1e-6         # singular values below this fraction of the largest count as zero (rank)
@@ -291,24 +296,47 @@ def _(mo, np, row_slice, row_word, sla, slice_labels, sp):
     def gram(A, B=None):
         """A B^T as a dense array (rows of A x rows of B) for sparse A, B with the same columns; B = A if omitted.
         Columns occupied in many rows are multiplied as dense blocks (multithreaded BLAS); for the others the
-        sparse product is cheaper. The sparse product of scipy is single-threaded and slow for dense columns."""
+        sparse product is cheaper. The sparse product of scipy is single-threaded and slow for dense columns.
+        Stored as GRAM_DTYPE; built block by block of rows, so no temporary of the size of G arises."""
         A = A.tocsc()
         B = A if B is None else B.tocsc()
+        n_a, n_b = A.shape[0], B.shape[0]
         occupied = (np.diff(A.indptr) + np.diff(B.indptr)) / 2
-        dense = occupied >= GRAM_DENSE_SHARE * (A.shape[0] + B.shape[0]) / 2
+        dense = occupied >= GRAM_DENSE_SHARE * (n_a + n_b) / 2
+        G = np.empty((n_a, n_b), dtype=GRAM_DTYPE)
         cols = np.flatnonzero(~dense)
-        G = (A[:, cols].tocsr() @ B[:, cols].tocsr().T).toarray()
+        a_sparse = A[:, cols]
+        a_rows = a_sparse.tocsr()
+        b_t = a_sparse.T if B is A else B[:, cols].T  # transposed CSC is CSR, without a copy
+        for i in range(0, n_a, GRAM_ROW_BLOCK):
+            G[i:i + GRAM_ROW_BLOCK] = (a_rows[i:i + GRAM_ROW_BLOCK] @ b_t).toarray()
+        del a_sparse, a_rows, b_t
         cols = np.flatnonzero(dense)
         for b in range(0, len(cols), GRAM_DENSE_BLOCK):
             block = cols[b:b + GRAM_DENSE_BLOCK]
             a = A[:, block].toarray()
-            G += a @ (a if B is A else B[:, block].toarray()).T
+            b_t = (a if B is A else B[:, block].toarray()).T
+            for i in range(0, n_a, GRAM_ROW_BLOCK):
+                G[i:i + GRAM_ROW_BLOCK] += a[i:i + GRAM_ROW_BLOCK] @ b_t
         return G
 
+    def gram_matmul(G, X, cols=None):
+        """G[:, cols] @ X in double precision (all columns if cols is None). Block by block of rows: numpy would
+        otherwise convert the whole float32 matrix G to float64 before the product."""
+        out = np.empty((G.shape[0], X.shape[1]))
+        for i in range(0, G.shape[0], GRAM_ROW_BLOCK):
+            g = G[i:i + GRAM_ROW_BLOCK]
+            if cols is not None:
+                g = g[:, cols]
+            out[i:i + GRAM_ROW_BLOCK] = g.astype(np.float64) @ X
+        return out
+
     def _eig_direct(G, k):
-        """Largest k eigenpairs of G with LAPACK, descending."""
+        """Largest k eigenpairs of G with LAPACK, descending (in double precision, on a temporary copy of G)."""
         n = G.shape[0]
-        w, u = sla.eigh(G, subset_by_index=[n - k, n - 1])
+        w, u = sla.eigh(
+            G.astype(np.float64), subset_by_index=[n - k, n - 1], overwrite_a=True, check_finite=False,
+        )
         return w[::-1], u[:, ::-1], 0.0
 
     def top_eig(G, k, seed):
@@ -323,16 +351,25 @@ def _(mo, np, row_slice, row_word, sla, slice_labels, sp):
         if n <= 3 * b:
             return _eig_direct(G, k)
         Z = np.random.default_rng(seed).standard_normal((n, b))
-        Q, GQ, H = np.empty((n, 0)), np.empty((n, 0)), np.empty((0, 0))
-        while Q.shape[1] + b <= min(n, EIG_MAX_BASIS):
+        # basis Q, G Q and Rayleigh-Ritz matrix allocated once at their largest size and filled in place
+        # (growing them by concatenation would copy the whole basis in every step)
+        m_max = (min(n, EIG_MAX_BASIS) // b) * b
+        Q_all, GQ_all, H_all = np.empty((n, m_max)), np.empty((n, m_max)), np.empty((m_max, m_max))
+        m = 0
+        while m + b <= m_max:
+            Q, GQ = Q_all[:, :m], GQ_all[:, :m]
             for _pass in range(2):  # orthogonalize twice against the basis (numerical stability)
                 Z -= Q @ (Q.T @ Z)
             Z = np.linalg.qr(Z)[0]
-            GZ = G @ Z
+            GZ = gram_matmul(G, Z)
             # Rayleigh-Ritz matrix Q^T G Q, extended by the new block (G is symmetric)
             QtGZ = Q.T @ GZ
-            H = np.block([[H, QtGZ], [QtGZ.T, Z.T @ GZ]])
-            Q, GQ = np.hstack([Q, Z]), np.hstack([GQ, GZ])
+            H_all[:m, m:m + b] = QtGZ
+            H_all[m:m + b, :m] = QtGZ.T
+            H_all[m:m + b, m:m + b] = Z.T @ GZ
+            Q_all[:, m:m + b], GQ_all[:, m:m + b] = Z, GZ
+            m += b
+            Q, GQ, H = Q_all[:, :m], GQ_all[:, :m], H_all[:m, :m]
             w, y = np.linalg.eigh((H + H.T) / 2)
             top = np.argsort(w)[::-1][:k]
             w, y = w[top], y[:, top]
@@ -341,6 +378,7 @@ def _(mo, np, row_slice, row_word, sla, slice_labels, sp):
             if res < EIG_TOL:
                 return w, U, res
             Z = GZ
+        del Q_all, GQ_all, H_all, Q, GQ, H
         return _eig_direct(G, k)
 
     def fit_from_gram(G, k, seed):
@@ -470,13 +508,14 @@ def _(mo, np, row_slice, row_word, sla, slice_labels, sp):
         G = X Y^T and the row norms of X and Y; NaN where a row has no value."""
         def block(g):
             with np.errstate(divide="ignore", invalid="ignore"):
-                c = G[np.ix_(g, g)] / np.outer(norm_x[g], norm_y[g])
+                c = G[np.ix_(g, g)].astype(np.float64) / np.outer(norm_x[g], norm_y[g])
             c[~np.isfinite(c)] = np.nan
             return c
         return block
 
     return (
         EIG_TOL,
+        GRAM_DTYPE,
         cos_from_gram,
         counts_from_hits,
         first_stable,
@@ -485,6 +524,7 @@ def _(mo, np, row_slice, row_word, sla, slice_labels, sp):
         fmt_num,
         fmt_pct,
         gram,
+        gram_matmul,
         kp_separation,
         kp_separation_cos,
         kp_volume_effect,
@@ -518,7 +558,7 @@ def _(
     row_slice,
     slice_marginals,
 ):
-    N_SPLITS = 20
+    N_SPLITS = 5
     SEED = 42
 
     # grid of section 3 (needed beforehand: one decomposition per half serves all k); the reference (k, p of emb)
@@ -584,6 +624,7 @@ def _(
 @app.cell
 def _(
     EIG_TOL,
+    GRAM_DTYPE,
     KP_KS,
     SEED,
     SVD_K,
@@ -610,7 +651,7 @@ def _(
 
     with mo.status.spinner(title="Vollständige Daten: Gram-Matrix und Eigenzerlegung"):
         (full_u, full_sv, _res), _from_cache = cached(
-            "full", (SEED, max(KP_KS), EIG_TOL), lambda: fit_from_gram(gram(full_ppmi), max(KP_KS), SEED)
+            "full", (SEED, max(KP_KS), EIG_TOL, np.dtype(GRAM_DTYPE).name), lambda: fit_from_gram(gram(full_ppmi), max(KP_KS), SEED)
         )
     mo.stop(
         len(full_sv) < SVD_K,
@@ -632,10 +673,12 @@ def _(
 def _(
     BLAS_THREADS_PRESET,
     KP_REFERENCE,
+    LinearOperator,
     SEED,
     eigsh,
     fit_from_gram,
     gram,
+    gram_matmul,
     half_matrices,
     kp_separation,
     mo,
@@ -645,7 +688,8 @@ def _(
     unit_rows,
 ):
     # control of the computation route on split 1, space fitted on half A, at the reference (k, p of emb):
-    # (1) the largest eigenvalues of the Gram matrix agree with ARPACK, (2) folding-in through V_k (section 4) gives
+    # (1) the largest eigenvalues of the stored (float32) Gram matrix agree with ARPACK applied to the exact
+    # operator F F^T (sparse, double precision), (2) folding-in through V_k (section 4) gives
     # the same cosines as the Gram route (sections 1 to 3), (3) the hybrid dense/sparse Gram matrix and the exact
     # PPMI cosines derived from it agree with a direct sparse computation, (4) the block-wise measures of section 3
     # agree with separation (sections 1 and 2)
@@ -659,14 +703,16 @@ def _(
         _G00 = gram(_M[0])
         _G10 = gram(_M[1], _M[0])
         _u, _s, _ = fit_from_gram(_G00, _k, SEED)
-        _w = np.sort(eigsh(_G00, k=KP_CHECK_TOP, which="LA", return_eigenvectors=False))[::-1]
+        _F, _Ft = _M[0].tocsr(), _M[0].T.tocsr()
+        _op = LinearOperator(_G00.shape, matvec=lambda _x: _F @ (_Ft @ _x), dtype=np.float64)
+        _w = np.sort(eigsh(_op, k=KP_CHECK_TOP, which="LA", return_eigenvectors=False))[::-1]
     _dev_eig = float(np.abs(_w - _s[:KP_CHECK_TOP] ** 2).max() / _w[0])
 
     # (2) Gram route against V_k
     _n = _M[0].shape[0]
     _rows = np.sort(np.random.default_rng(SEED).choice(_n, size=min(KP_CHECK_ROWS, _n), replace=False))
     _V = (_M[0].T @ _u) / _s
-    _via_gram = [unit_rows(_u[_rows] * _s ** _p), unit_rows((_G10[_rows] @ _u) * _s ** (_p - 2))]
+    _via_gram = [unit_rows(_u[_rows] * _s ** _p), unit_rows((_G10[_rows].astype(np.float64) @ _u) * _s ** (_p - 2))]
     _via_v = [unit_rows(project(_M[_x][_rows], _V, _s, _p)) for _x in (0, 1)]
     _dev_route = max(
         float(np.nanmax(np.abs(_via_gram[_a] @ _via_gram[_b].T - _via_v[_a] @ _via_v[_b].T)))
@@ -674,7 +720,7 @@ def _(
     )
 
     # (3) cosines of the sampled rows of half B with those of half A: from the Gram matrices and directly
-    _na = np.sqrt(np.diagonal(_G00)[_rows])
+    _na = np.sqrt(np.diagonal(_G00)[_rows].astype(np.float64))
     _nb = np.sqrt(np.asarray(_M[1][_rows].multiply(_M[1][_rows]).sum(axis=1)).ravel())
     _na_direct = np.sqrt(np.asarray(_M[0][_rows].multiply(_M[0][_rows]).sum(axis=1)).ravel())
     with np.errstate(divide="ignore", invalid="ignore"):
@@ -684,7 +730,7 @@ def _(
     _dev_ppmi = float(np.abs(_from_gram - _direct)[_ok].max()) if _ok.any() else 0.0
 
     # (4) block-wise measures of section 3 against separation, on all rows
-    _X = [unit_rows(_u * _s ** _p), unit_rows((_G10 @ _u) * _s ** (_p - 2))]
+    _X = [unit_rows(_u * _s ** _p), unit_rows(gram_matmul(_G10, _u) * _s ** (_p - 2))]
     _all_rows = np.arange(_n)
     _ref_sep = separation(_X[0], _X[1], _all_rows, _X[0], _X[1])
     _own_sep = kp_separation(_X[0], _X[1])
@@ -806,6 +852,7 @@ def _(
     EIG_TOL,
     H_GRID,
     H_MAX,
+    GRAM_DTYPE,
     KP_KS,
     KP_PS,
     N_SPLITS,
@@ -818,6 +865,7 @@ def _(
     counts_from_hits,
     fit_from_gram,
     gram,
+    gram_matmul,
     half_matrices,
     hit_counts,
     hit_row,
@@ -902,7 +950,7 @@ def _(
         step("Gram-Matrix B·Aᵀ")
         G[(1, 0)] = gram(M[1], M[0])
         G[(0, 1)] = G[(1, 0)].T
-        norms = [np.sqrt(np.diagonal(G[(x, x)])) for x in (0, 1)]
+        norms = [np.sqrt(np.diagonal(G[(x, x)]).astype(np.float64)) for x in (0, 1)]
         with np.errstate(divide="ignore"):
             log_tokens = [np.log(np.asarray(C[x].sum(axis=1)).ravel()) for x in (0, 1)]
 
@@ -938,7 +986,7 @@ def _(
                     kind="danger",
                 ),
             )
-            cross = G[(o, f)] @ u     # (O F^T) U: folding-in of the other half
+            cross = gram_matmul(G[(o, f)], u)     # (O F^T) U: folding-in of the other half
 
             # section 1 (k and p of emb)
             step(f"SVD an Hälfte {'AB'[f]}: Abschnitt 1")
@@ -995,7 +1043,7 @@ def _(
                 if len(sN) < SVD_K:
                     fit_ok[n] = False
                     continue
-                XN = [unit_rows((G[(x, f)][:, R] @ uN) * sN ** (SVD_P - 2)) for x in (0, 1)]
+                XN = [unit_rows(gram_matmul(G[(x, f)], uN, cols=R) * sN ** (SVD_P - 2)) for x in (0, 1)]
                 res = separation(XN[0], XN[1], np.arange(n_rows), XN[0], XN[1])
                 for c in _crit:
                     fit_acc[n][c] += res[c] / 2
@@ -1009,7 +1057,10 @@ def _(
         step(None)
         return out
 
-    _params = (SEED, SVD_K, SVD_P, tuple(H_GRID), MIN_PROBES, tuple(N_ALL), tuple(KP_KS), tuple(KP_PS), EIG_TOL)
+    _params = (
+        SEED, SVD_K, SVD_P, tuple(H_GRID), MIN_PROBES, tuple(N_ALL), tuple(KP_KS), tuple(KP_PS), EIG_TOL,
+        np.dtype(GRAM_DTYPE).name,
+    )
     # progress: one unit per step of a split (the steps take very different times, so the remaining time shown is a
     # rough estimate); every finished step is logged with its duration in the console output of this cell
     _steps = 5 + 2 * (3 + len(N_ALL))

@@ -17,27 +17,78 @@ def _():
     return Path, mo, normalize_chars, pl, re
 
 
-@app.cell
-def _(in_dir, normalize_chars, re):
-    # target word list: form -> lemma (input/<project>/target_forms.csv, built by build_target_forms.py)
-    # columns form;lemma;source with header, UTF-8 (with or without BOM), separator ";"
+@app.function
+def read_target_form_lemmas(path):
+    """
+    Target word list: form -> lemma (input/<project>/target_forms.csv, built by
+    build_target_forms.py). Columns form;lemma;source with header, UTF-8 (with or without
+    BOM), separator ";". Also used by pipeline_pre_glue.py.
+    """
     import csv
+    import re
 
-    target_form_lemmas = {}  # form -> lemma
-    with open(in_dir / "target_forms.csv", encoding="utf-8-sig", newline="") as _fh:
-        for _row in csv.DictReader(_fh, delimiter=";"):
+    from pipeline_pre_dataimport import normalize_chars
+
+    form_lemmas = {}  # form -> lemma
+    with open(path, encoding="utf-8-sig", newline="") as fh:
+        for row in csv.DictReader(fh, delimiter=";"):
             # same character normalization as the corpus, otherwise e.g. a U+2011 hyphen never matches
-            _form = normalize_chars(_row["form"].strip())
-            _lemma = normalize_chars(_row["lemma"].strip())
-            if not _form:
+            form = normalize_chars(row["form"].strip())
+            lemma = normalize_chars(row["lemma"].strip())
+            if not form:
                 continue
-            assert not re.search(r"\s", _form), (
-                f"Zielwort-Form ist kein einzelnes Token: {_form!r}"
+            assert not re.search(r"\s", form), (
+                f"Zielwort-Form ist kein einzelnes Token: {form!r}"
             )
-            assert target_form_lemmas.get(_form, _lemma) == _lemma, (
-                f"Form {_form!r} hat zwei Lemmata: {target_form_lemmas[_form]!r}, {_lemma!r}"
+            assert form_lemmas.get(form, lemma) == lemma, (
+                f"Form {form!r} hat zwei Lemmata: {form_lemmas[form]!r}, {lemma!r}"
             )
-            target_form_lemmas[_form] = _lemma
+            form_lemmas[form] = lemma
+    return form_lemmas
+
+
+@app.function
+def stanza_pipeline_args(assets_dir):
+    """Arguments for stanza.Pipeline; every worker process loads its own pipeline."""
+    return {
+        "lang": "de",
+        "processors": "tokenize,mwt,pos,lemma",  # four parts, mwt stands for multi-word-tokenization, e.g. expanding "am" to "an dem"
+        "tokenize_no_ssplit": True,  # every context remains "one sentence" and does not get split
+        "dir": str(assets_dir / "stanza_resources"),
+        "download_method": None,  # offline: use only the models in assets/stanza_resources
+        "logging_level": "WARN",
+    }
+
+
+@app.function
+def context_mapping(target_form_lemmas, map_contexts=True, gender_rule=True):
+    """
+    Settings of the mapping of the context words before Stanza (see make_context_mapper).
+    Returns (settings, mapper): settings go into the fingerprint of the part files, so a
+    changed setting starts a new run; mapper is the worker config (None = no mapping).
+    """
+    import hashlib
+
+    settings = {
+        "map_contexts": map_contexts,
+        "gender_rule": gender_rule,
+        # the list used for the contexts (differs from target_lemma_map with TARGET_LEMMAS_FROM_STANZA)
+        "context_list": hashlib.sha1(
+            repr(sorted(target_form_lemmas.items())).encode("utf-8")
+        ).hexdigest(),
+    }
+    mapper = None
+    if map_contexts or gender_rule:
+        mapper = {
+            "form_lemmas": target_form_lemmas if map_contexts else {},
+            "gender_rule": gender_rule,
+        }
+    return settings, mapper
+
+
+@app.cell
+def _(in_dir):
+    target_form_lemmas = read_target_form_lemmas(in_dir / "target_forms.csv")
 
     # data type is an immutable set, which is faster to process than a list
     target_forms = frozenset(target_form_lemmas)
@@ -818,34 +869,14 @@ def _(
     )
 
     # arguments for stanza.Pipeline; every worker process loads its own pipeline
-    _pipeline = {
-        "lang": "de",
-        "processors": "tokenize,mwt,pos,lemma",  # four parts, mwt stands for multi-word-tokenization, e.g. expanding "am" to "an dem"
-        "tokenize_no_ssplit": True,  # every context remains "one sentence" and does not get split
-        "dir": str(assets_dir / "stanza_resources"),
-        "download_method": None,  # offline: use only the models in assets/stanza_resources
-        "logging_level": "WARN",
-    }
+    _pipeline = stanza_pipeline_args(assets_dir)
 
-    # mapping of the context words before Stanza (see make_context_mapper); the settings go into
-    # the fingerprint of the part files, so a changed setting starts a new run
-    import hashlib as _hashlib
+    # mapping of the context words before Stanza (see make_context_mapper and context_mapping)
     import time as _time
 
-    _settings = {
-        "map_contexts": map_contexts.value,
-        "gender_rule": gender_rule.value,
-        # the list used for the contexts (differs from target_lemma_map with TARGET_LEMMAS_FROM_STANZA)
-        "context_list": _hashlib.sha1(
-            repr(sorted(target_form_lemmas.items())).encode("utf-8")
-        ).hexdigest(),
-    }
-    _mapper = None
-    if map_contexts.value or gender_rule.value:
-        _mapper = {
-            "form_lemmas": target_form_lemmas if map_contexts.value else {},
-            "gender_rule": gender_rule.value,
-        }
+    _settings, _mapper = context_mapping(
+        target_form_lemmas, map_contexts.value, gender_rule.value
+    )
 
     # store results as parquet file, in the same folder and under the same name as read below
     # (the cell below has to be run again afterwards, it does not depend on this one)
@@ -880,19 +911,27 @@ def _(
 
 @app.cell
 def _(in_dir, run_id):
-    print(
-        f"Will load the following pregenerated list: '{in_dir}/kwic_hits_lemmatized_stanza_{run_id}.parquet'"
-    )
+    # Glued words (Zeitenwende): pipeline_pre_glue.py writes a copy of the lemmatized hits in which
+    # words without spaces are split again (Readme Pipeline.md, Stolpersteine). True = use that copy
+    # if it exists; without it (e.g. Bundestag), the file of the lemmatization above is used.
+    USE_GLUE_FIX = True
+
+    _plain = in_dir / f"kwic_hits_lemmatized_stanza_{run_id}.parquet"
+    _glue = in_dir / f"kwic_hits_lemmatized_stanza_{run_id}_glue.parquet"
+    lemmatized_path = _glue if USE_GLUE_FIX and _glue.exists() else _plain
+    if USE_GLUE_FIX and not _glue.exists():
+        print(f"Keine korrigierte Datei ({_glue.name}), lade das Original.")
+    print(f"Will load the following pregenerated list: '{lemmatized_path}'")
+    return (lemmatized_path,)
 
 
 @app.cell
-def _(in_dir, pl, run_id):
-    # loads a pre-calculated list (written by the lemmatization above, or by an earlier run).
-    # Replace "stanza" with "spacy" to load the spacy lemmatization.
+def _(lemmatized_path, pl):
+    # loads a pre-calculated list (written by the lemmatization above, by an earlier run, or by
+    # pipeline_pre_glue.py, see the cell above).
+    # Replace "stanza" with "spacy" in the file name above to load the spacy lemmatization.
     # lazy: the following steps stream through the file instead of loading it at once
-    kwic_hits_lemmatized = pl.scan_parquet(
-        in_dir / f"kwic_hits_lemmatized_stanza_{run_id}.parquet"
-    )
+    kwic_hits_lemmatized = pl.scan_parquet(lemmatized_path)
     kwic_hits_lemmatized.head(100).collect()
     return (kwic_hits_lemmatized,)
 

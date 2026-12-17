@@ -689,7 +689,7 @@ der die Zellen tatsächlich liegen (nicht mehr Diagnose, sondern Konstruktion):
 ## Stolpersteine (PPMI-Pfad)
 
 - **Zeitenwende-Korpus: verklebte Wörter ohne Leerzeichen in den Quelldaten**
-  (festgestellt 2026-12-16). Rund 1,6 % der KWIC-Zeilen in
+  (festgestellt 2026-12-16). Rund 1,6 % (neu gezählt 2026-12-17: 3,6 %, s. u.) der KWIC-Zeilen in
   `zeitenwende_wh_export_ns_ba.csv` enthalten Textstücke ohne Leerzeichen,
   z. B. „Kaczyński hattebeieinerParteiveranstaltungMitteJanuar die Losung“.
   Stark betroffen sind die Süddeutsche Zeitung (11 %) und die Quelle
@@ -736,22 +736,66 @@ der die Zellen tatsächlich liegen (nicht mehr Diagnose, sondern Konstruktion):
     ohne folgendes Leerzeichen (`Fantasy ver sion`, `Räder n.V or`).
     Kurszettel und TV-Programme bleiben Rauschen. Mit dem Vokabular aller
     sauberen Publikationen statt einer Stichprobe wäre das Ergebnis besser.
-  - *Neu lemmatisieren ist nicht vollständig nötig.* Entweder nur die
-    betroffenen Zeilen (rund 1,6 %) durch Stanza schicken und zurückschreiben
-    (braucht einen eindeutigen Zeilenschlüssel; `id` ist die Dokument-ID),
-    oder ganz ohne Stanza Lemma und Wortart der Teile aus den sauberen,
-    bereits lemmatisierten Daten nachschlagen (häufigste Zuordnung Form →
-    Lemma/POS); für die Kookkurrenz-Zählung genügt das. Danach Kookkurrenzen,
-    emb und post neu.
+  - *Neu lemmatisieren ist nicht vollständig nötig.* Nur die betroffenen
+    Zeilen durch Stanza schicken und zurückschreiben. (Die zunächst erwogene
+    Alternative, Lemma/POS der Teile ohne Stanza nachzuschlagen, geht nicht:
+    das lemmatisierte Parquet speichert je Kontext nur Lemmata, keine
+    Wortformen, eine Zuordnung Form → Lemma gibt es also nicht.) Danach
+    Kookkurrenzen, emb und post neu.
   - *Grenze:* Zielwörter innerhalb eines verklebten Strings wurden bei der
     KWIC-Extraktion nie gefunden; diese Treffer fehlen und ließen sich nur mit
     dem abgeschnittenen Kontext aus dem Export nachbilden.
-  - *Bewertung:* Für die Trajektorien der Aggregate gering (1,6 % der Zeilen,
-    gleichmäßig über die Zeit; das Rauschen im Vokabular hält der
-    Suchraum-Filter von den Nachbarn fern). Für den Vergleich der
-    Publikationen relevant (SZ 11 %). Empfehlung: vor einer Auswertung der
-    Facette Publikation oder einem endgültigen Lauf Wörterbuch-Trennung mit
-    Nachschlagen von Lemma/POS (ohne Stanza).
+  - *Bewertung (Stand 2026-12-16, Zahlen überholt, s. u.):* Für die
+    Trajektorien der Aggregate gering (gleichmäßig über die Zeit; das Rauschen
+    im Vokabular hält der Suchraum-Filter von den Nachbarn fern). Für den
+    Vergleich der Publikationen relevant.
+
+  **Neu gezählt und LLM-Trennung geprüft 2026-12-17:**
+  - *Umfang.* Kriterium: mindestens zweimal Kleinbuchstabenfolge (≥ 2) direkt
+    vor Großbuchstabe + Kleinbuchstabe im Satz (`einerParteiveranstaltung`)
+    oder ≥ 30 Buchstaben ohne Leerzeichen. Im lemmatisierten Parquet
+    (54.945.235 Zeilen; der CSV-Export hat 58.444.763 Zeilen und ist **nicht
+    zeilengleich** mit dem Parquet) sind 1.983.130 Zeilen betroffen (3,6 %),
+    das sind 1.846.412 eindeutige Sätze (Dokument + Satz), davon 206.075
+    Tabellen (≥ 4 Dezimalzahlen: Kurszettel, Fondslisten). Die frühere Zahl
+    1,6 % beruhte auf einem engeren Kriterium. Durchsicht von ~55 Fällen: fast
+    alle echt verklebt; Fehltreffer sind lange Komposita
+    (`Wirtschaftsstabilisierungsfonds`) und Großschreibfehler der Texterkennung
+    (FAZ: `FraNKFurter`). Im Export: SZ 841.000 der 1,88 Mio. Sätze (Quelle
+    102605236x: 21 % ihrer Zeilen), dann Tagesspiegel, Stuttgarter Zeitung,
+    Ostsee-Zeitung, taz (je 115.000–150.000); FAZ (997828471) 0,75 %; je
+    Quartal meist 3–4,5 %. In verklebten Stellen fehlt oft auch das Leerzeichen
+    nach dem Satzpunkt (`Tiefwerteab.IndemMaße`), solche Sätze wurden bei der
+    Extraktion nicht getrennt.
+  - *Test an 300 zufälligen verklebten Fließtext-Sätzen* (ohne Tabellen).
+    Referenz: Claude Opus 5.5 (effort high). Prüfung jeder Ausgabe: ohne
+    Leerzeichen zeichengleich mit dem Original, alle Leerzeichen des Originals
+    erhalten. Gezählt werden die neu eingefügten Wortgrenzen.
+
+    | Verfahren | Precision | Recall | F1 | Satz exakt |
+    |---|---|---|---|---|
+    | Wörterbuch (Viterbi, Vokabular aus 1/20 der sauberen Zeilen) | 0,893 | 0,967 | 0,929 | 43 % |
+    | Haiku 5.5, low | 0,998 | 0,874 | 0,932 | 88 % |
+    | Haiku 5.5, low + Übertragung | 0,997 | 0,979 | 0,988 | 92 % |
+    | Haiku 5.5, medium + Übertragung | 0,998 | 0,984 | 0,991 | 90 % |
+    | Sonnet 5.5, low + Übertragung | 0,997 | 0,967 | 0,982 | 95 % |
+
+    Die Modelle „korrigieren“ in 2–8 % der Sätze trotz Anweisung Zeichen
+    (Komma ergänzt, `komt` → `kommt`, einmal ein Stück doppelt). Diese
+    Ausgaben fängt die Prüfung ab. *Übertragung:* Original und Ausgabe ohne
+    Leerzeichen zeichenweise abgleichen (difflib), Leerzeichen nur aus
+    übereinstimmenden Abschnitten übernehmen; das Ergebnis ist immer gültig.
+    Restfehler von Haiku: die Hälfte in einem einzigen völlig verstümmelten
+    Satz, sonst einzelne Auslassungen. Das Wörterbuch zerlegt unbekannte
+    Komposita (`Föderation s vertrag s`, `Herrschafts sitz`) und übernimmt
+    verklebte Formen, die selbst im Vokabular stehen (`Esgehtum`).
+    Gemessene Tokens je Satz (Stapel zu 25 Sätzen): Eingabe ~150; Ausgabe
+    Haiku low ~250, medium ~360, Sonnet low ~120, Opus high ~170.
+    Hochrechnung für alle 1,85 Mio. Sätze mit Batch-API: Haiku low ≈ 130 $,
+    Haiku medium ≈ 180 $, Sonnet low ≈ 1.400 $, Opus high ≈ 3.800 $.
+  - *Empfehlung:* Haiku 5.5 (low) über die Batch-API, Prüfung + Übertragung,
+    Stanza nur für die betroffenen Zeilen. Das Wörterbuch-Verfahren ist
+    verworfen. Plan: `internal/nextsteps.md`.
 
 Die ersten drei Punkte sind **allgemein** und gelten für jedes Notebook hier;
 alles ab „`randsumme_ziel` ist nicht die Zielwort-Trefferzahl" betrifft
